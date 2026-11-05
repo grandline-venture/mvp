@@ -41,7 +41,7 @@ export async function GET(req: Request) {
       }));
 
     return NextResponse.json({ results });
-  } catch (error) {
+  } catch {
     return NextResponse.json({ results: [] }, { status: 500 });
   }
 }

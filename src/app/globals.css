@@ -20,10 +20,18 @@
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background: #05070B;
+  color: #E2E8F0;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   overflow-x: hidden;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+::selection {
+  background: rgba(37, 99, 235, 0.35);
+  color: #F8FAFC;
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -185,3 +193,137 @@ button, input { font: inherit; }
     display: none;
   }
 }
+
+/* ─── INSTITUTIONAL CYBER TRADING ANIMATIONS & SMOOTH UI ──────────────────── */
+*::-webkit-scrollbar,
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+*::-webkit-scrollbar-track,
+::-webkit-scrollbar-track {
+  background: #05070B;
+}
+*::-webkit-scrollbar-thumb,
+::-webkit-scrollbar-thumb {
+  background: #151F30;
+  border-radius: 4px;
+}
+*::-webkit-scrollbar-thumb:hover,
+::-webkit-scrollbar-thumb:hover {
+  background: #2563EB;
+}
+
+@keyframes pulseGlowEmerald {
+  0%, 100% {
+    box-shadow: 0 0 6px rgba(46, 229, 157, 0.25);
+    border-color: rgba(46, 229, 157, 0.35);
+  }
+  50% {
+    box-shadow: 0 0 16px rgba(46, 229, 157, 0.65);
+    border-color: rgba(46, 229, 157, 0.75);
+  }
+}
+
+@keyframes pulseGlowCrimson {
+  0%, 100% {
+    box-shadow: 0 0 6px rgba(255, 77, 106, 0.25);
+    border-color: rgba(255, 77, 106, 0.35);
+  }
+  50% {
+    box-shadow: 0 0 16px rgba(255, 77, 106, 0.65);
+    border-color: rgba(255, 77, 106, 0.75);
+  }
+}
+
+@keyframes radarPulseRing {
+  0% {
+    transform: scale(0.9);
+    opacity: 0.85;
+  }
+  50% {
+    transform: scale(1.15);
+    opacity: 0.35;
+  }
+  100% {
+    transform: scale(0.9);
+    opacity: 0.85;
+  }
+}
+
+@keyframes liveDotBreathing {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.35);
+    opacity: 0.55;
+  }
+}
+
+@keyframes shimmerGlow {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.interactive-glow-card {
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.2s ease, box-shadow 0.2s ease, background 0.2s ease;
+}
+
+.interactive-glow-card:hover {
+  transform: translateY(-2px) scale(1.006);
+}
+
+.pro-tab-smooth {
+  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* ─── NAV DROPDOWN & MENU ANIMATIONS ────────────────────────────────────── */
+@keyframes navDropdownFadeIn {
+  0% {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes navSubmenuFadeIn {
+  0% {
+    opacity: 0;
+    transform: translateX(6px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.nav-dropdown-animated {
+  animation: navDropdownFadeIn 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  transform-origin: top left;
+}
+
+.nav-submenu-animated {
+  animation: navSubmenuFadeIn 0.18s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.nav-item-animated {
+  transition: all 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+  position: relative;
+}
+
+.nav-item-animated:hover {
+  transform: translateX(4px);
+  color: #ffffff !important;
+  background: rgba(124, 58, 237, 0.2) !important;
+}
+
+
