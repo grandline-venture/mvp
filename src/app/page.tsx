@@ -7,6 +7,7 @@ import {
   OrderRecord,
   WalletTx,
   ExecuteOrderPayload,
+  ExecuteOrderResult,
   IPOItem,
   C,
   FONT_DISPLAY,
@@ -15,38 +16,164 @@ import {
   defaultWatchlist,
   IPO_PIPELINE_DATA,
   MUTUAL_FUNDS_DATA,
-  useLivePrices,
+  useSharedMarketFeed,
   useLiveNews,
+  formatSourceStatusLabel,
+  FxRateInfo,
+  SharedQuoteEntry,
+  MarketSessionInfo,
+  BrokerFeedHealthClient,
+  isUsEquitySymbol,
+  isFxUsable,
   PortfolioBriefcaseIcon,
   Tag,
   MiniSparkline,
   GlobalSearch,
   InteractiveStockChart,
+  DataProvenanceStrip,
+  BrokerDiagnosticsPanel,
 } from "./terminalData";
 import { ProTerminalPage } from "./ProWorkspaces";
 import { NormalFOTradingPage } from "./NormalFOPage";
-import Nav from "./Nav";
+import Nav, { type ProWorkspaceTarget } from "./Nav";
+import { InstitutionalHome } from "./InstitutionalHome";
 
 // ─── TOP GLOBAL PRICE TICKER ──────────────────────────────────────────────────
-function LiveMarketBar({ prices }: { prices: any[] }) {
+function LiveMarketBar({
+  prices,
+  feedHealth,
+  marketSessions,
+  connectionState,
+  lastSyncAtMs,
+  lastHeartbeatAtMs,
+  reconnectAttempts,
+  lastError,
+  provider,
+}: {
+  prices: SharedQuoteEntry[];
+  feedHealth?: BrokerFeedHealthClient;
+  marketSessions?: { IN: MarketSessionInfo; US: MarketSessionInfo; FX: MarketSessionInfo };
+  connectionState?: string;
+  lastSyncAtMs?: number | null;
+  lastHeartbeatAtMs?: number | null;
+  reconnectAttempts?: number;
+  lastError?: string | null;
+  provider?: string;
+}) {
+  const [diagOpen, setDiagOpen] = useState(false);
   if (!prices || prices.length === 0) return null;
+  const inSession = marketSessions?.IN;
+  const usSession = marketSessions?.US;
+  const inOpen = inSession?.isTradingOpen ?? false;
+  const usOpen = usSession?.isTradingOpen ?? false;
+  const feedStatus = feedHealth?.authenticated && feedHealth?.wsConnected && (inOpen || usOpen)
+    ? "LIVE"
+    : connectionState === "DISCONNECTED"
+    ? "STALE"
+    : inOpen || usOpen
+    ? "DELAYED"
+    : "LAST_TRADED";
+  const statusLabel = formatSourceStatusLabel(feedStatus, provider);
+
+  const fmtSession = (label: string, info?: MarketSessionInfo) => {
+    if (!info) return `${label}: CLOSED`;
+    if (info.session === "HOLIDAY") return `${label}: HOLIDAY`;
+    if (info.session === "PRE-MARKET") return `${label}: PRE-MARKET`;
+    if (info.session === "OPEN") return `${label}: OPEN`;
+    return `${label}: CLOSED`;
+  };
+
   return (
-    <div style={{ background: "#090B10", borderBottom: `1px solid ${C.border}`, padding: "7px 0", overflow: "hidden", whiteSpace: "nowrap", display: "flex", alignItems: "center" }}>
-      <div className="global-price-ticker" style={{ display: "inline-flex", gap: "32px", paddingLeft: "20px" }}>
-        {prices.concat(prices).map((p, idx) => (
-          <div key={`${p.sym}-${idx}`} style={{ display: "inline-flex", alignItems: "center", gap: "8px", fontFamily: FONT_MONO, fontSize: "11.5px", fontVariantNumeric: "tabular-nums" }}>
-            <span style={{ fontWeight: 600, color: C.textSub }}>{p.sym}</span>
-            <span style={{ fontWeight: 600, color: C.white }}>{Number(p.price || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}</span>
-            <span style={{ color: (p.pct || 0) >= 0 ? C.green : C.red, fontWeight: 500, fontSize: "11px" }}>
-              {(p.change || 0) >= 0 ? "+" : ""}{Number(p.change || 0).toFixed(2)} ({(p.pct || 0) >= 0 ? "+" : "-"}{Math.abs(Number(p.pct || 0)).toFixed(2)}%)
-            </span>
+    <div>
+      <div style={{ background: "#090B10", borderBottom: `1px solid ${C.border}`, padding: "6px 0", display: "flex", alignItems: "center", flexWrap: "wrap", rowGap: 6 }}>
+        <div
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "4px 10px",
+            padding: "0 14px",
+            borderRight: `1px solid ${C.border}`,
+            fontFamily: FONT_MONO,
+            fontSize: 10,
+            maxWidth: "100%",
+            boxSizing: "border-box",
+            background: "#090B10",
+            zIndex: 2,
+          }}
+        >
+          <span style={{ color: inOpen ? C.green : inSession?.session === "HOLIDAY" ? C.red : C.textSub, fontWeight: 700 }}>
+            {fmtSession("NSE/BSE", inSession)}
+          </span>
+          <span style={{ color: C.border }}>|</span>
+          <span style={{ color: usOpen ? C.green : usSession?.session === "PRE-MARKET" ? C.proBlueLight : usSession?.session === "HOLIDAY" ? C.red : C.textSub, fontWeight: 700 }}>
+            {fmtSession("US", usSession)}
+          </span>
+          <span style={{ color: C.border }}>|</span>
+          <span style={{ color: feedStatus === "LIVE" ? C.green : C.amber, fontWeight: 700 }}>
+            {statusLabel}
+          </span>
+          <button
+            type="button"
+            onClick={() => setDiagOpen((o) => !o)}
+            aria-label="Inspect technical connection details"
+            style={{
+              background: "transparent",
+              border: `1px solid ${C.border}`,
+              color: C.textMuted,
+              borderRadius: 3,
+              padding: "1px 6px",
+              fontSize: 9,
+              fontWeight: 600,
+              cursor: "pointer",
+              fontFamily: FONT_MONO,
+            }}
+          >
+            {diagOpen ? "Hide" : "Feed"}
+          </button>
+        </div>
+        <div style={{ overflow: "hidden", flex: 1, minWidth: 200, whiteSpace: "nowrap" }}>
+          <div className="global-price-ticker" style={{ display: "inline-flex", gap: "32px", paddingLeft: "20px" }}>
+            {prices.concat(prices).map((p, idx) => {
+              const hasP = typeof p.price === "number" && Number.isFinite(p.price);
+              const hasChg = typeof p.change === "number" && Number.isFinite(p.change) && typeof p.pct === "number" && Number.isFinite(p.pct);
+              const isUp = (p.pct ?? 0) >= 0;
+              return (
+                <div key={`${p.sym}-${idx}`} style={{ display: "inline-flex", alignItems: "center", gap: "8px", fontFamily: FONT_MONO, fontSize: "11.5px", fontVariantNumeric: "tabular-nums" }}>
+                  <span style={{ fontWeight: 600, color: C.textSub }}>{p.sym}</span>
+                  <span style={{ fontWeight: 600, color: C.white }}>
+                    {hasP ? Number(p.price).toLocaleString("en-IN", { maximumFractionDigits: 2 }) : "N/A"}
+                  </span>
+                  <span style={{ color: !hasChg ? C.textMuted : isUp ? C.green : C.red, fontWeight: 500, fontSize: "11px" }}>
+                    {hasChg
+                      ? `${p.change! >= 0 ? "+" : ""}${p.change!.toFixed(2)} (${p.pct! >= 0 ? "+" : "-"}${Math.abs(p.pct!).toFixed(2)}%)`
+                      : "—"}
+                  </span>
+                </div>
+              );
+            })}
           </div>
-        ))}
+        </div>
+        <style>{`
+          .global-price-ticker { animation: tickerScroll 40s linear infinite; }
+          @keyframes tickerScroll { 0% { transform: translateX(0); } 100% { transform: translateX(-50%); } }
+        `}</style>
       </div>
-      <style>{`
-        .global-price-ticker { animation: tickerScroll 40s linear infinite; }
-        @keyframes tickerScroll { 0% { transform: translateX(0); } 100% { transform: translateX(-50%); } }
-      `}</style>
+      {diagOpen && feedHealth && marketSessions && (
+        <div style={{ padding: "0 2%" }}>
+          <BrokerDiagnosticsPanel
+            feedHealth={feedHealth}
+            marketSessions={marketSessions}
+            connectionState={connectionState || "SSE_SNAPSHOT"}
+            lastSyncAtMs={lastSyncAtMs ?? null}
+            lastHeartbeatAtMs={lastHeartbeatAtMs ?? null}
+            reconnectAttempts={reconnectAttempts ?? 0}
+            lastError={lastError ?? null}
+            subscribedCount={prices.length}
+            onClose={() => setDiagOpen(false)}
+          />
+        </div>
+      )}
     </div>
   );
 }
@@ -60,6 +187,7 @@ function CompactPortfolioAndSecondaryNav({
   cashBalance,
   ordersCount,
   userTier,
+  fxInfo,
   onSelectSymbol,
 }: {
   activeTab: HubTab;
@@ -69,23 +197,40 @@ function CompactPortfolioAndSecondaryNav({
   cashBalance: number;
   ordersCount: number;
   userTier: UserTier;
+  fxInfo: FxRateInfo;
   onSelectSymbol: (sym: string, name: string, cat: string) => void;
 }) {
   const isPro = userTier === "premium";
   const stockOnlyPositions = positions.filter((p) => (p.assetType || "STOCK") === "STOCK");
 
-  const invested = positions.reduce((sum, p) => sum + p.avg * p.qty, 0);
-  const currentVal = positions.reduce((sum, p) => {
+  const USD_TO_INR = fxInfo.rate;
+  const hasFxRate = USD_TO_INR !== null && USD_TO_INR > 0;
+  const isUsPos = (p: Position) => isUsEquitySymbol(p.sym, p.assetType);
+
+  const inrInvested = positions.reduce((sum, p) => sum + (isUsPos(p) ? 0 : p.avg * p.qty), 0);
+  const usdInvested = positions.reduce((sum, p) => sum + (isUsPos(p) ? p.avg * p.qty : 0), 0);
+  const inrCurrent = positions.reduce((sum, p) => {
+    if (isUsPos(p)) return sum;
     const live = prices.find((x) => x.sym === p.sym)?.price ?? p.ltp;
     return sum + live * p.qty;
   }, 0);
+  const usdCurrent = positions.reduce((sum, p) => {
+    if (!isUsPos(p)) return sum;
+    const live = prices.find((x) => x.sym === p.sym)?.price ?? p.ltp;
+    return sum + live * p.qty;
+  }, 0);
+
+  const invested = inrInvested + (hasFxRate ? usdInvested * USD_TO_INR! : 0);
+  const currentVal = inrCurrent + (hasFxRate ? usdCurrent * USD_TO_INR! : 0);
   const totalPnl = currentVal - invested;
   const totalPnlPct = invested > 0 ? (totalPnl / invested) * 100 : 0;
 
   const todayPnl = positions.reduce((sum, p) => {
     const liveObj = prices.find((x) => x.sym === p.sym);
-    const chg = liveObj?.change ?? 8.5;
-    return sum + chg * p.qty;
+    const chg = typeof liveObj?.change === "number" && Number.isFinite(liveObj.change) ? liveObj.change : 0;
+    const isUs = isUsPos(p);
+    if (isUs && !hasFxRate) return sum;
+    return sum + chg * p.qty * (isUs ? USD_TO_INR! : 1);
   }, 0);
   const todayPnlPct = currentVal > 0 ? (todayPnl / currentVal) * 100 : 0;
 
@@ -142,6 +287,11 @@ function CompactPortfolioAndSecondaryNav({
               </div>
               <div style={{ fontSize: 19, fontWeight: 800, color: C.white, fontFamily: FONT_MONO, marginTop: 1 }}>
                 INR {currentVal.toLocaleString("en-IN", { maximumFractionDigits: 0 })}
+                {!hasFxRate && usdCurrent > 0 && (
+                  <span style={{ fontSize: 11.5, color: C.amber, marginLeft: 6 }}>
+                    + ${usdCurrent.toLocaleString("en-US", { maximumFractionDigits: 0 })} USD
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -149,7 +299,7 @@ function CompactPortfolioAndSecondaryNav({
           <div style={{ height: 34, width: 1, background: C.border }} />
 
           <div>
-            <div style={{ fontSize: 10.5, color: C.textMuted, fontFamily: FONT_MONO, fontWeight: 600 }}>TODAY&apos;S P&amp;L</div>
+            <div style={{ fontSize: 10.5, color: C.textSub, fontFamily: FONT_MONO, fontWeight: 600 }}>TODAY&apos;S P&amp;L</div>
             <div style={{ fontSize: 16, fontWeight: 800, color: todayPnl >= 0 ? C.green : C.red, fontFamily: FONT_MONO, marginTop: 2 }}>
               {todayPnl >= 0 ? "+" : ""}INR {todayPnl.toLocaleString("en-IN", { maximumFractionDigits: 1 })}{" "}
               <span style={{ fontSize: 12.5, fontWeight: 600 }}>
@@ -159,7 +309,7 @@ function CompactPortfolioAndSecondaryNav({
           </div>
 
           <div>
-            <div style={{ fontSize: 10.5, color: C.textMuted, fontFamily: FONT_MONO, fontWeight: 600 }}>OVERALL P&amp;L</div>
+            <div style={{ fontSize: 10.5, color: C.textSub, fontFamily: FONT_MONO, fontWeight: 600 }}>OVERALL P&amp;L</div>
             <div style={{ fontSize: 16, fontWeight: 800, color: totalPnl >= 0 ? C.green : C.red, fontFamily: FONT_MONO, marginTop: 2 }}>
               {totalPnl >= 0 ? "+" : ""}INR {totalPnl.toLocaleString("en-IN", { maximumFractionDigits: 0 })}{" "}
               <span style={{ fontSize: 12.5, fontWeight: 600 }}>
@@ -169,7 +319,7 @@ function CompactPortfolioAndSecondaryNav({
           </div>
 
           <div>
-            <div style={{ fontSize: 10.5, color: C.textMuted, fontFamily: FONT_MONO, fontWeight: 600 }}>INVESTED VALUE</div>
+            <div style={{ fontSize: 10.5, color: C.textSub, fontFamily: FONT_MONO, fontWeight: 600 }}>INVESTED VALUE</div>
             <div style={{ fontSize: 15.5, fontWeight: 700, color: C.text, fontFamily: FONT_MONO, marginTop: 2 }}>
               INR {invested.toLocaleString("en-IN", { maximumFractionDigits: 0 })}
             </div>
@@ -188,7 +338,7 @@ function CompactPortfolioAndSecondaryNav({
               fontFamily: FONT_MONO,
             }}
           >
-            <div style={{ fontSize: 9.5, color: C.textMuted }}>AVAILABLE WALLET MARGIN</div>
+            <div style={{ fontSize: 9.5, color: C.textSub }}>AVAILABLE WALLET MARGIN (INR)</div>
             <div style={{ fontSize: 14.5, fontWeight: 700, color: isPro ? C.proBlueLight : C.accentLight, marginTop: 2 }}>
               INR {cashBalance.toLocaleString("en-IN", { maximumFractionDigits: 0 })}
             </div>
@@ -303,6 +453,7 @@ function FullPortfolioAndAIView({
   prices,
   cashBalance,
   userTier,
+  fxInfo,
   stocksOnly = false,
   onOpenStockInTerminal,
   onExecuteOrder,
@@ -311,13 +462,15 @@ function FullPortfolioAndAIView({
   prices: any[];
   cashBalance: number;
   userTier: UserTier;
+  fxInfo: FxRateInfo;
   stocksOnly?: boolean;
   onOpenStockInTerminal: (sym: string, name: string, cat: string) => void;
-  onExecuteOrder: (order: ExecuteOrderPayload) => void;
+  onExecuteOrder: (order: ExecuteOrderPayload) => ExecuteOrderResult | void;
 }) {
   const isPro = userTier === "premium";
   const [aiAnalysis, setAiAnalysis] = useState<string | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
+  const [orderFeedback, setOrderFeedback] = useState<ExecuteOrderResult | null>(null);
   const [customPrompt, setCustomPrompt] = useState("Analyze my portfolio concentration, beta risk, profit-booking levels, and suggest 2 hedging or rebalancing moves.");
 
   const targetPositions = useMemo(() => {
@@ -325,31 +478,44 @@ function FullPortfolioAndAIView({
     return positions.filter((p) => (p.assetType || "STOCK") === "STOCK");
   }, [positions, stocksOnly]);
 
+  const USD_TO_INR = fxInfo.rate;
+  const hasFxRate = USD_TO_INR !== null && USD_TO_INR > 0;
+
   const enrichedPositions = useMemo(() => {
     const totalVal =
       targetPositions.reduce((sum, p) => {
         const ltp = prices.find((x) => x.sym === p.sym)?.price ?? p.ltp;
-        return sum + ltp * p.qty;
+        const isUs = isUsEquitySymbol(p.sym, p.assetType);
+        if (isUs && !hasFxRate) return sum;
+        const fx = isUs ? USD_TO_INR! : 1;
+        return sum + ltp * p.qty * fx;
       }, 0) || 1;
 
     return targetPositions.map((pos) => {
       const liveObj = prices.find((x) => x.sym === pos.sym);
-      const ltp = liveObj?.price ?? pos.ltp;
-      const dayChange = liveObj?.change ?? 8.4;
-      const dayPct = liveObj?.pct ?? 0.65;
-      const invested = pos.avg * pos.qty;
-      const current = ltp * pos.qty;
-      const netPnl = current - invested;
-      const netPnlPct = invested > 0 ? (netPnl / invested) * 100 : 0;
-      const todayPnl = dayChange * pos.qty;
-      const weightPct = (current / totalVal) * 100;
-      const isUS = !pos.sym.includes(".NS") && !pos.sym.includes(".BO") && pos.sym.length <= 5;
+      const ltp = typeof liveObj?.price === "number" && liveObj.price > 0 ? liveObj.price : pos.ltp;
+      const dayChange = typeof liveObj?.change === "number" && Number.isFinite(liveObj.change) ? liveObj.change : 0;
+      const dayPct = typeof liveObj?.pct === "number" && Number.isFinite(liveObj.pct) ? liveObj.pct : 0;
+      const isUS = isUsEquitySymbol(pos.sym, pos.assetType);
+      const fxRate = isUS ? (hasFxRate ? USD_TO_INR! : 0) : 1;
+      const investedNative = pos.avg * pos.qty;
+      const currentNative = ltp * pos.qty;
+      const invested = isUS && !hasFxRate ? null : investedNative * fxRate;
+      const current = isUS && !hasFxRate ? null : currentNative * fxRate;
+      const netPnl = invested !== null && current !== null ? current - invested : (currentNative - investedNative) * (isUS ? 0 : 1);
+      const netPnlPct = investedNative > 0 ? ((currentNative - investedNative) / investedNative) * 100 : 0;
+      const todayPnl = isUS && !hasFxRate ? 0 : dayChange * pos.qty * fxRate;
+      const weightPct = current !== null ? (current / totalVal) * 100 : 0;
       return {
         ...pos,
         name: liveObj?.name || pos.sym,
         ltp,
         dayChange,
         dayPct,
+        isUS,
+        currencyPrefix: isUS ? "$" : "₹",
+        investedNative,
+        currentNative,
         invested,
         current,
         netPnl,
@@ -359,10 +525,10 @@ function FullPortfolioAndAIView({
         market: pos.assetType === "MF" ? "Direct Mutual Fund" : pos.assetType === "IPO" ? "Primary IPO" : isUS ? "US Equity (NASDAQ/NYSE)" : "India Equity (NSE/BSE)",
       };
     });
-  }, [targetPositions, prices]);
+  }, [targetPositions, prices, USD_TO_INR, hasFxRate]);
 
-  const totalInvested = enrichedPositions.reduce((s, p) => s + p.invested, 0);
-  const totalCurrent = enrichedPositions.reduce((s, p) => s + p.current, 0);
+  const totalInvested = enrichedPositions.reduce((s, p) => s + (p.invested ?? 0), 0);
+  const totalCurrent = enrichedPositions.reduce((s, p) => s + (p.current ?? 0), 0);
   const totalPnl = totalCurrent - totalInvested;
   const totalPnlPct = totalInvested > 0 ? (totalPnl / totalInvested) * 100 : 0;
   const totalTodayPnl = enrichedPositions.reduce((s, p) => s + p.todayPnl, 0);
@@ -406,9 +572,17 @@ function FullPortfolioAndAIView({
             {stocksOnly ? `Active Equity Stock Positions (${enrichedPositions.length})` : "Full Portfolio Valuation, Risk Metrics & Grandline AI Doctor"}
           </h1>
           <p style={{ color: C.textSub, fontSize: 13, margin: 0 }}>
-            {stocksOnly
-              ? "Showing strictly your direct Indian (NSE/BSE) and US (NYSE/NASDAQ) stock positions."
-              : "Comprehensive mark-to-market breakdown across all holdings with automated Grandline AI portfolio diagnostics."}
+            {(() => {
+              const fxText =
+                hasFxRate && fxInfo.isLive && !fxInfo.isStale
+                  ? `Live FX: ₹${USD_TO_INR!.toFixed(2)}/USD (${fxInfo.source} · ${fxInfo.updatedAt})`
+                  : hasFxRate
+                  ? `Stale FX: ₹${USD_TO_INR!.toFixed(2)}/USD (${fxInfo.source} · US paper orders paused)`
+                  : `Live FX unavailable (${fxInfo.source}) — USD holdings shown in USD`;
+              return stocksOnly
+                ? `Showing strictly your direct Indian (NSE/BSE) and US (NYSE/NASDAQ) stock positions. ${fxText}.`
+                : `Comprehensive mark-to-market breakdown across all holdings (${fxText}) with automated Grandline AI diagnostics.`;
+            })()}
           </p>
         </div>
 
@@ -511,16 +685,16 @@ function FullPortfolioAndAIView({
         )}
       </div>
 
-      <div style={{ background: C.bgCard, border: `1px solid ${C.border}`, borderRadius: 10, overflow: "hidden", fontFamily: FONT_MONO }}>
+      <div className="responsive-data-table" style={{ background: C.bgCard, border: `1px solid ${C.border}`, borderRadius: 10, overflow: "hidden", fontFamily: FONT_MONO }}>
         <div style={{ display: "grid", gridTemplateColumns: "1.8fr 0.7fr 0.9fr 0.9fr 1fr 1fr 0.8fr 1.1fr 1.1fr", padding: "12px 18px", borderBottom: `1px solid ${C.border}`, fontSize: 10.5, color: C.textSub, fontWeight: 700 }}>
           <span>STOCK / EXCHANGE</span>
           <span>QTY</span>
           <span>AVG COST</span>
           <span>LIVE LTP</span>
-          <span>INVESTED</span>
-          <span>CURRENT VAL</span>
+          <span>INVESTED (INR)</span>
+          <span>CURRENT VAL (INR)</span>
           <span>WEIGHT</span>
-          <span>NET P&amp;L</span>
+          <span>NET P&amp;L (INR)</span>
           <span style={{ textAlign: "right" }}>QUICK EXECUTE</span>
         </div>
 
@@ -538,20 +712,32 @@ function FullPortfolioAndAIView({
           >
             <div onClick={() => onOpenStockInTerminal(p.sym, p.name, "EQUITY")} style={{ cursor: "pointer" }}>
               <div style={{ fontWeight: 700, color: C.white, fontSize: 13 }}>{p.sym}</div>
-              <div style={{ fontSize: 10, color: C.textMuted }}>{p.market}</div>
+              <div style={{ fontSize: 10, color: C.textSub }}>{p.market}</div>
             </div>
             <div style={{ color: C.white, fontWeight: 600 }}>{p.qty}</div>
-            <div style={{ color: C.textSub }}>{p.avg.toFixed(2)}</div>
+            <div style={{ color: C.textSub }}>{p.currencyPrefix}{p.avg.toFixed(2)}</div>
             <div>
-              <div style={{ color: C.white, fontWeight: 600 }}>{p.ltp.toFixed(2)}</div>
+              <div style={{ color: C.white, fontWeight: 600 }}>{p.currencyPrefix}{p.ltp.toFixed(2)}</div>
               <div style={{ fontSize: 10, color: p.dayPct >= 0 ? C.green : C.red }}>{p.dayPct >= 0 ? "+" : ""}{p.dayPct}%</div>
             </div>
-            <div style={{ color: C.text }}>{p.invested.toLocaleString("en-IN", { maximumFractionDigits: 0 })}</div>
-            <div style={{ color: C.white, fontWeight: 700 }}>{p.current.toLocaleString("en-IN", { maximumFractionDigits: 0 })}</div>
-            <div style={{ color: C.proBlueLight }}>{p.weightPct.toFixed(1)}%</div>
+            <div>
+              <div style={{ color: C.text }}>
+                {p.invested !== null ? `₹${p.invested.toLocaleString("en-IN", { maximumFractionDigits: 0 })}` : `$${p.investedNative.toLocaleString("en-US", { maximumFractionDigits: 2 })}`}
+              </div>
+              {p.isUS && p.invested !== null && <div style={{ fontSize: 10, color: C.textSub }}>${p.investedNative.toLocaleString("en-US", { maximumFractionDigits: 2 })}</div>}
+            </div>
+            <div>
+              <div style={{ color: C.white, fontWeight: 700 }}>
+                {p.current !== null ? `₹${p.current.toLocaleString("en-IN", { maximumFractionDigits: 0 })}` : `$${p.currentNative.toLocaleString("en-US", { maximumFractionDigits: 2 })}`}
+              </div>
+              {p.isUS && p.current !== null && <div style={{ fontSize: 10, color: C.textSub }}>${p.currentNative.toLocaleString("en-US", { maximumFractionDigits: 2 })}</div>}
+            </div>
+            <div style={{ color: C.proBlueLight }}>{p.current !== null ? `${p.weightPct.toFixed(1)}%` : "FX N/A"}</div>
             <div>
               <div style={{ color: p.netPnl >= 0 ? C.green : C.red, fontWeight: 700 }}>
-                {p.netPnl >= 0 ? "+" : ""}{p.netPnl.toLocaleString("en-IN", { maximumFractionDigits: 0 })}
+                {p.current !== null
+                  ? `${p.netPnl >= 0 ? "+" : "-"}₹${Math.abs(p.netPnl).toLocaleString("en-IN", { maximumFractionDigits: 0 })}`
+                  : `${p.currentNative - p.investedNative >= 0 ? "+" : "-"}$${Math.abs(p.currentNative - p.investedNative).toLocaleString("en-US", { maximumFractionDigits: 2 })}`}
               </div>
               <div style={{ fontSize: 10, color: p.netPnlPct >= 0 ? C.green : C.red }}>
                 ({p.netPnlPct >= 0 ? "+" : ""}{p.netPnlPct.toFixed(2)}%)
@@ -559,13 +745,25 @@ function FullPortfolioAndAIView({
             </div>
             <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
               <button
-                onClick={() => onExecuteOrder({ sym: p.sym, side: "BUY", qty: 5, price: p.ltp, type: "CNC_ADD", assetType: p.assetType || "STOCK" })}
+                onClick={() => {
+                  const res = onExecuteOrder({ sym: p.sym, side: "BUY", qty: 5, price: p.ltp, type: "CNC_ADD", assetType: p.assetType || "STOCK" });
+                  if (res) {
+                    setOrderFeedback(res);
+                    setTimeout(() => setOrderFeedback(null), 4500);
+                  }
+                }}
                 style={{ background: "rgba(16,185,129,0.16)", border: `1px solid ${C.green}`, color: C.green, borderRadius: 4, padding: "4px 8px", fontSize: 10.5, fontWeight: 700, cursor: "pointer", fontFamily: FONT_MONO }}
               >
                 +BUY 5
               </button>
               <button
-                onClick={() => onExecuteOrder({ sym: p.sym, side: "SELL", qty: 5, price: p.ltp, type: "CNC_TRIM", assetType: p.assetType || "STOCK" })}
+                onClick={() => {
+                  const res = onExecuteOrder({ sym: p.sym, side: "SELL", qty: 5, price: p.ltp, type: "CNC_TRIM", assetType: p.assetType || "STOCK" });
+                  if (res) {
+                    setOrderFeedback(res);
+                    setTimeout(() => setOrderFeedback(null), 4500);
+                  }
+                }}
                 style={{ background: "rgba(239,68,68,0.16)", border: `1px solid ${C.red}`, color: C.red, borderRadius: 4, padding: "4px 8px", fontSize: 10.5, fontWeight: 700, cursor: "pointer", fontFamily: FONT_MONO }}
               >
                 -SELL 5
@@ -574,59 +772,68 @@ function FullPortfolioAndAIView({
           </div>
         ))}
       </div>
+      {orderFeedback && (
+        <div
+          style={{
+            marginTop: 14,
+            padding: "10px 14px",
+            borderRadius: 8,
+            fontFamily: FONT_MONO,
+            fontSize: 12,
+            background: orderFeedback.ok ? "rgba(16,185,129,0.14)" : "rgba(239,68,68,0.14)",
+            border: `1px solid ${orderFeedback.ok ? C.green : C.red}`,
+            color: orderFeedback.ok ? C.green : C.red,
+          }}
+        >
+          {orderFeedback.message}
+        </div>
+      )}
     </div>
   );
 }
 
 // ─── 2. INTERACTIVE P&L CALENDAR HEATMAP TAB ──────────────────────────────────
 function PnLCalendarView({ orders }: { orders: OrderRecord[] }) {
-  const [selectedMonth, setSelectedMonth] = useState<"OCTOBER 2026" | "SEPTEMBER 2026">("OCTOBER 2026");
-  const [selectedDay, setSelectedDay] = useState<number>(28);
+  const [selectedMonth, setSelectedMonth] = useState<"DECEMBER 2026" | "NOVEMBER 2026">("DECEMBER 2026");
+  const [selectedDay, setSelectedDay] = useState<number>(17);
+
+  const monthIndex = selectedMonth === "DECEMBER 2026" ? 11 : 10;
+  const monthShort = selectedMonth === "DECEMBER 2026" ? "DEC" : "NOV";
+  const daysInMonth = new Date(2026, monthIndex + 1, 0).getDate();
+  const leadingEmptyCount = (new Date(2026, monthIndex, 1).getDay() + 6) % 7;
 
   const daysData = useMemo(() => {
     const arr = [];
-    for (let d = 1; d <= 31; d++) {
-      const dayOfWeek = (d + 3) % 7;
+    const todayDate = new Date().getDate();
+    for (let d = 1; d <= daysInMonth; d++) {
+      const dayOfWeek = new Date(2026, monthIndex, d).getDay();
       const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
-      if (isWeekend || d > 28) {
-        arr.push({ day: d, pnl: 0, trades: 0, status: "FLAT", topSym: "-" });
-      } else {
-        const raw = Math.sin(d * 1.7 + (selectedMonth === "OCTOBER 2026" ? 1 : 2)) * 18500 + (d % 4 === 0 ? -6200 : 4800);
-        const pnl = Math.round(raw / 50) * 50;
-        const trades = (d % 5) + 2;
-        const syms = ["RELIANCE.NS", "HAL.NS", "TCS.NS", "NVDA", "HDFCBANK.NS", "NIFTY 50"];
-        arr.push({
-          day: d,
-          pnl,
-          trades,
-          status: pnl > 0 ? "PROFIT" : "LOSS",
-          topSym: syms[d % syms.length],
-        });
-      }
+      const isToday = monthIndex === 11 && d === todayDate;
+      const dayOrders = isToday ? orders : [];
+      arr.push({
+        day: d,
+        pnl: 0,
+        trades: dayOrders.length,
+        status: isWeekend ? "WEEKEND" : dayOrders.length > 0 ? "ACTIVE" : "NO_DATA",
+        topSym: dayOrders[0]?.sym || "—",
+      });
     }
     return arr;
-  }, [selectedMonth]);
+  }, [daysInMonth, monthIndex, orders]);
 
-  const activeDays = daysData.filter((d) => d.status !== "FLAT");
-  const winDays = activeDays.filter((d) => d.pnl > 0);
-  const lossDays = activeDays.filter((d) => d.pnl < 0);
-  const netRealized = activeDays.reduce((s, d) => s + d.pnl, 0);
-  const winRate = activeDays.length > 0 ? +((winDays.length / activeDays.length) * 100).toFixed(1) : 0;
-  const bestDay = activeDays.reduce((best, d) => (d.pnl > best.pnl ? d : best), activeDays[0] || { day: 1, pnl: 0 });
-  const worstDay = activeDays.reduce((worst, d) => (d.pnl < worst.pnl ? d : worst), activeDays[0] || { day: 1, pnl: 0 });
-  const inspected = daysData.find((d) => d.day === selectedDay) || daysData[27];
+  const inspected = daysData.find((d) => d.day === selectedDay) || daysData[0];
 
   return (
     <div style={{ padding: "24px 4% 56px", background: C.bg, minHeight: "85vh", color: C.text, fontFamily: FONT_BODY, fontVariantNumeric: "tabular-nums" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", marginBottom: 20, flexWrap: "wrap", gap: 14 }}>
         <div>
-          <Tag color={C.green}>VERIFIED REALIZED P&amp;L LEDGER</Tag>
+          <Tag color={C.amber}>LOCAL PAPER ORDER LEDGER · BROKER TRADEBOOK DISCONNECTED</Tag>
           <h1 style={{ fontFamily: FONT_DISPLAY, fontSize: 26, fontWeight: 800, color: C.white, margin: "8px 0 4px" }}>
-            Interactive P&amp;L Calendar &amp; Daily Trade Journal
+            P&amp;L Calendar &amp; Paper Execution Log
           </h1>
         </div>
         <div style={{ display: "flex", gap: 8 }}>
-          {(["OCTOBER 2026", "SEPTEMBER 2026"] as const).map((m) => (
+          {(["DECEMBER 2026", "NOVEMBER 2026"] as const).map((m) => (
             <button
               key={m}
               onClick={() => setSelectedMonth(m)}
@@ -648,86 +855,81 @@ function PnLCalendarView({ orders }: { orders: OrderRecord[] }) {
         </div>
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 12, marginBottom: 20, fontFamily: FONT_MONO }}>
+      <div className="pnl-kpi-grid" style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 12, marginBottom: 20, fontFamily: FONT_MONO }}>
         <div style={{ background: C.bgCard, border: `1px solid ${C.border}`, borderRadius: 8, padding: 16 }}>
-          <div style={{ fontSize: 10.5, color: C.textSub }}>NET REALIZED P&amp;L ({selectedMonth})</div>
-          <div style={{ fontSize: 22, fontWeight: 800, color: netRealized >= 0 ? C.green : C.red, marginTop: 6 }}>
-            {netRealized >= 0 ? "+" : ""}INR {netRealized.toLocaleString("en-IN")}
-          </div>
+          <div style={{ fontSize: 10.5, color: C.textSub }}>HISTORICAL BROKER P&amp;L</div>
+          <div style={{ fontSize: 18, fontWeight: 800, color: C.amber, marginTop: 6 }}>UNAVAILABLE</div>
         </div>
         <div style={{ background: C.bgCard, border: `1px solid ${C.border}`, borderRadius: 8, padding: 16 }}>
-          <div style={{ fontSize: 10.5, color: C.textSub }}>SESSION WIN RATE ({winDays.length}W / {lossDays.length}L)</div>
-          <div style={{ fontSize: 22, fontWeight: 800, color: C.proBlueLight, marginTop: 6 }}>{winRate}%</div>
+          <div style={{ fontSize: 10.5, color: C.textSub }}>SESSION PAPER FILLS</div>
+          <div style={{ fontSize: 22, fontWeight: 800, color: C.proBlueLight, marginTop: 6 }}>{orders.length}</div>
         </div>
         <div style={{ background: C.bgCard, border: `1px solid ${C.border}`, borderRadius: 8, padding: 16 }}>
-          <div style={{ fontSize: 10.5, color: C.textSub }}>BEST TRADING SESSION</div>
-          <div style={{ fontSize: 22, fontWeight: 800, color: C.green, marginTop: 6 }}>+INR {bestDay.pnl.toLocaleString("en-IN")}</div>
+          <div style={{ fontSize: 10.5, color: C.textSub }}>ACTIVE MONTH</div>
+          <div style={{ fontSize: 20, fontWeight: 800, color: C.white, marginTop: 6 }}>{selectedMonth}</div>
         </div>
         <div style={{ background: C.bgCard, border: `1px solid ${C.border}`, borderRadius: 8, padding: 16 }}>
-          <div style={{ fontSize: 10.5, color: C.textSub }}>MAX DAILY DRAWDOWN</div>
-          <div style={{ fontSize: 22, fontWeight: 800, color: C.red, marginTop: 6 }}>INR {worstDay.pnl.toLocaleString("en-IN")}</div>
+          <div style={{ fontSize: 10.5, color: C.textSub }}>CONTRACT NOTES</div>
+          <div style={{ fontSize: 16, fontWeight: 800, color: C.textSub, marginTop: 8 }}>AUTH REQUIRED</div>
         </div>
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 350px", gap: 18, alignItems: "start" }}>
-        <div style={{ background: C.bgCard, border: `1px solid ${C.border}`, borderRadius: 10, padding: 20 }}>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 8, marginBottom: 10, fontFamily: FONT_MONO, fontSize: 11, color: C.textSub, textAlign: "center", fontWeight: 700 }}>
-            {["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"].map((d) => (
-              <span key={d}>{d}</span>
-            ))}
-          </div>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 8 }}>
-            {daysData.map((d) => {
-              const isSelected = d.day === selectedDay;
-              const bg = d.status === "PROFIT" ? "rgba(16, 185, 129, 0.14)" : d.status === "LOSS" ? "rgba(239, 68, 68, 0.14)" : "#07080C";
-              const borderCol = isSelected ? C.white : d.status === "PROFIT" ? "rgba(16, 185, 129, 0.4)" : d.status === "LOSS" ? "rgba(239, 68, 68, 0.4)" : C.border;
-              return (
-                <div
-                  key={d.day}
-                  onClick={() => setSelectedDay(d.day)}
-                  style={{
-                    background: bg,
-                    border: `1.5px solid ${borderCol}`,
-                    borderRadius: 8,
-                    padding: "10px",
-                    minHeight: 74,
-                    cursor: "pointer",
-                    display: "flex",
-                    flexDirection: "column",
-                    justifyContent: "space-between",
-                    fontFamily: FONT_MONO,
-                  }}
-                >
-                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: C.textSub }}>
-                    <span>{String(d.day).padStart(2, "0")}</span>
-                    {d.trades > 0 && <span style={{ fontSize: 9.5, color: C.textMuted }}>{d.trades}T</span>}
-                  </div>
-                  {d.status !== "FLAT" ? (
-                    <div>
-                      <div style={{ fontSize: 12.5, fontWeight: 700, color: d.pnl >= 0 ? C.green : C.red }}>
-                        {d.pnl >= 0 ? "+" : ""}{d.pnl.toLocaleString("en-IN")}
-                      </div>
-                      <div style={{ fontSize: 9.5, color: C.textMuted, marginTop: 2 }}>{d.topSym}</div>
+      <div className="pnl-calendar-layout" style={{ display: "grid", gridTemplateColumns: "1fr 350px", gap: 18, alignItems: "start" }}>
+        <div className="pnl-calendar-scroll" style={{ background: C.bgCard, border: `1px solid ${C.border}`, borderRadius: 10, padding: 20 }}>
+          <div className="pnl-calendar-grid-inner">
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 8, marginBottom: 10, fontFamily: FONT_MONO, fontSize: 11, color: C.textSub, textAlign: "center", fontWeight: 700 }}>
+              {["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"].map((d) => (
+                <span key={d}>{d}</span>
+              ))}
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 8 }}>
+              {Array.from({ length: leadingEmptyCount }).map((_, idx) => (
+                <div key={`empty-${idx}`} style={{ minHeight: 74, borderRadius: 8, background: "rgba(255, 255, 255, 0.015)", border: `1px dashed rgba(255, 255, 255, 0.04)` }} />
+              ))}
+              {daysData.map((d) => {
+                const isSelected = d.day === selectedDay;
+                const borderCol = isSelected ? C.white : d.status === "ACTIVE" ? C.proBlueLight : C.border;
+                return (
+                  <div
+                    key={d.day}
+                    onClick={() => setSelectedDay(d.day)}
+                    style={{
+                      background: d.status === "ACTIVE" ? "rgba(37, 99, 235, 0.14)" : "#07080C",
+                      border: `1.5px solid ${borderCol}`,
+                      borderRadius: 8,
+                      padding: "10px",
+                      minHeight: 74,
+                      cursor: "pointer",
+                      display: "flex",
+                      flexDirection: "column",
+                      justifyContent: "space-between",
+                      fontFamily: FONT_MONO,
+                    }}
+                  >
+                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: C.textSub }}>
+                      <span>{String(d.day).padStart(2, "0")}</span>
+                      {d.trades > 0 && <span style={{ fontSize: 9.5, color: C.proBlueLight }}>{d.trades}F</span>}
                     </div>
-                  ) : (
-                    <div style={{ fontSize: 10, color: C.textMuted }}>HOLIDAY / FLAT</div>
-                  )}
-                </div>
-              );
-            })}
+                    <div style={{ fontSize: 9.5, color: d.status === "ACTIVE" ? C.white : C.textMuted }}>
+                      {d.status === "WEEKEND" ? "WEEKEND" : d.status === "ACTIVE" ? `${d.trades} PAPER` : "NO LEDGER"}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         </div>
 
         <div style={{ background: C.bgCard, border: `1px solid ${C.borderGlow}`, borderRadius: 10, padding: 20, fontFamily: FONT_MONO }}>
-          <Tag color={inspected.pnl >= 0 ? C.green : C.red}>SESSION AUDIT · OCT {inspected.day}, 2026</Tag>
-          <div style={{ fontSize: 26, fontWeight: 800, color: inspected.pnl >= 0 ? C.green : C.red, margin: "12px 0 4px" }}>
-            {inspected.pnl >= 0 ? "+" : ""}INR {inspected.pnl.toLocaleString("en-IN")}
+          <Tag color={C.proBlueLight}>SESSION AUDIT · {monthShort} {inspected.day}, 2026</Tag>
+          <div style={{ fontSize: 18, fontWeight: 800, color: C.white, margin: "12px 0 4px" }}>
+            {inspected.trades} Session Paper Fills
           </div>
           <div style={{ fontSize: 11.5, color: C.textSub, marginBottom: 16 }}>
-            {inspected.trades} Executed Trades · Primary Driver: {inspected.topSym}
+            Historical broker realized P&amp;L requires authenticated tradebook import.
           </div>
           <div style={{ fontSize: 11, color: C.textSub, fontWeight: 700, marginBottom: 8 }}>RECENT ACCOUNT FILLS ({orders.length})</div>
-          {orders.slice(0, 4).map((o) => (
+          {orders.slice(0, 5).map((o) => (
             <div key={o.id} style={{ display: "flex", justifyContent: "space-between", padding: "8px 0", borderBottom: `1px solid ${C.border}`, fontSize: 11.5 }}>
               <span>
                 <strong style={{ color: C.white }}>{o.sym}</strong> ({o.side})
@@ -743,7 +945,7 @@ function PnLCalendarView({ orders }: { orders: OrderRecord[] }) {
   );
 }
 
-// ─── 3. QUANTITATIVE & FUNDAMENTAL STOCK SCREENER TAB ────────────────────────
+// ─── 3. QUANTITATIVE & LIVE MARKET STOCK SCREENER TAB ────────────────────────
 function StockScreenersView({
   prices,
   onOpenStockInTerminal,
@@ -755,25 +957,25 @@ function StockScreenersView({
   const [marketFilter, setMarketFilter] = useState<"ALL" | "INDIA" | "US">("ALL");
 
   const scans = [
-    { id: "ALL", label: "All Institutional Universe", desc: "Complete tracked India & US equities" },
-    { id: "MOMENTUM", label: "52W High Momentum Breakouts", desc: "RSI above 58 & positive price velocity" },
-    { id: "VALUE", label: "Undervalued Low P/E (under 26x)", desc: "High margin of safety & institutional accumulation" },
-    { id: "COMPOUNDER", label: "High ROE Compounders (above 25%)", desc: "Superior capital efficiency & cash flow" },
-    { id: "DELIVERY", label: "High Institutional Delivery (above 65%)", desc: "Heavy cash-market DII/FII absorption" },
+    { id: "ALL", label: "All Tracked Universe", desc: "Complete tracked India & US equities from shared feed" },
+    { id: "GAINERS", label: "Positive Session Movers", desc: "Instruments trading above previous close (pct > 0)" },
+    { id: "LOSERS", label: "Negative Session Movers", desc: "Instruments trading below previous close (pct < 0)" },
+    { id: "NEAR_HIGH", label: "Near 52-Week High", desc: "Last price within top 15% of reported 52W range" },
+    { id: "NEAR_LOW", label: "Near 52-Week Low", desc: "Last price within bottom 25% of reported 52W range" },
   ];
 
   const screenedList = useMemo(() => {
     return prices.filter((p) => {
       if (marketFilter === "INDIA" && p.cat === "US_EQUITY") return false;
       if (marketFilter === "US" && p.cat !== "US_EQUITY") return false;
-      const pe = p.pe ?? 24.5;
-      const roe = p.roe ?? 22.0;
-      const rsi = p.rsi ?? 56.0;
-      const deliv = p.delivery ?? 64;
-      if (activeScan === "MOMENTUM") return rsi >= 58;
-      if (activeScan === "VALUE") return pe <= 26;
-      if (activeScan === "COMPOUNDER") return roe >= 25;
-      if (activeScan === "DELIVERY") return deliv >= 65;
+      const hasPrice = typeof p.price === "number" && Number.isFinite(p.price) && p.price > 0;
+      const hasPct = typeof p.pct === "number" && Number.isFinite(p.pct);
+      const hasRange = hasPrice && typeof p.low52 === "number" && typeof p.high52 === "number" && p.high52 > p.low52;
+      const pos52 = hasRange ? (p.price - p.low52) / (p.high52 - p.low52) : null;
+      if (activeScan === "GAINERS") return hasPct && p.pct > 0;
+      if (activeScan === "LOSERS") return hasPct && p.pct < 0;
+      if (activeScan === "NEAR_HIGH") return pos52 !== null && pos52 >= 0.85;
+      if (activeScan === "NEAR_LOW") return pos52 !== null && pos52 <= 0.25;
       return true;
     });
   }, [prices, activeScan, marketFilter]);
@@ -782,9 +984,9 @@ function StockScreenersView({
     <div style={{ padding: "24px 4% 56px", background: C.bg, minHeight: "85vh", color: C.text, fontFamily: FONT_BODY, fontVariantNumeric: "tabular-nums" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", marginBottom: 20, flexWrap: "wrap", gap: 14 }}>
         <div>
-          <Tag color={C.proBlueLight}>GRANDLINE QUANT SCREENER ENGINE</Tag>
+          <Tag color={C.proBlueLight}>SHARED MARKET SCREENER</Tag>
           <h1 style={{ fontFamily: FONT_DISPLAY, fontSize: 26, fontWeight: 800, color: C.white, margin: "8px 0 4px" }}>
-            Multi-Factor Technical &amp; Fundamental Stock Screener
+            Live Exchange Quote &amp; 52-Week Range Screener
           </h1>
         </div>
         <div style={{ display: "flex", gap: 6 }}>
@@ -833,27 +1035,28 @@ function StockScreenersView({
       </div>
 
       <div style={{ background: C.bgCard, border: `1px solid ${C.border}`, borderRadius: 10, overflow: "hidden", fontFamily: FONT_MONO }}>
-        <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr 0.9fr 0.8fr 0.8fr 0.9fr 1fr 1.1fr", padding: "12px 18px", borderBottom: `1px solid ${C.border}`, fontSize: 10.5, color: C.textSub, fontWeight: 700 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr 0.9fr 0.9fr 0.9fr 1fr 1fr", padding: "12px 18px", borderBottom: `1px solid ${C.border}`, fontSize: 10.5, color: C.textSub, fontWeight: 700 }}>
           <span>SYMBOL &amp; NAME</span>
-          <span>LIVE PRICE</span>
+          <span>LTP</span>
           <span>1D CHANGE</span>
-          <span>P/E RATIO</span>
-          <span>ROE %</span>
-          <span>RSI (14)</span>
-          <span>DELIVERY %</span>
-          <span style={{ textAlign: "right" }}>QUANT SIGNAL</span>
+          <span>52W HIGH</span>
+          <span>52W LOW</span>
+          <span>VOLUME</span>
+          <span style={{ textAlign: "right" }}>STATUS</span>
         </div>
 
         {screenedList.map((s) => {
-          const rsi = s.rsi ?? 56.4;
-          const signal = rsi > 62 ? "STRONG BREAKOUT" : rsi < 46 ? "OVERSOLD VALUE" : "ACCUMULATE";
+          const hasP = typeof s.price === "number" && Number.isFinite(s.price) && s.price > 0;
+          const hasPct = typeof s.pct === "number" && Number.isFinite(s.pct);
+          const isUs = s.cat === "US_EQUITY";
+          const cur = isUs ? "$" : "₹";
           return (
             <div
               key={s.sym}
               onClick={() => onOpenStockInTerminal(s.sym, s.name || s.sym, s.cat || "EQUITY")}
               style={{
                 display: "grid",
-                gridTemplateColumns: "2fr 1fr 0.9fr 0.8fr 0.8fr 0.9fr 1fr 1.1fr",
+                gridTemplateColumns: "2fr 1fr 0.9fr 0.9fr 0.9fr 1fr 1fr",
                 padding: "14px 18px",
                 borderBottom: `1px solid ${C.border}`,
                 alignItems: "center",
@@ -865,17 +1068,18 @@ function StockScreenersView({
                 <div style={{ fontWeight: 700, color: C.white, fontSize: 13 }}>{s.sym}</div>
                 <div style={{ fontSize: 10.5, color: C.textMuted, fontFamily: FONT_BODY }}>{s.name}</div>
               </div>
-              <div style={{ fontWeight: 700, color: C.white }}>{Number(s.price).toLocaleString("en-IN", { maximumFractionDigits: 2 })}</div>
-              <div style={{ color: (s.pct ?? 0) >= 0 ? C.green : C.red, fontWeight: 600 }}>
-                {(s.pct ?? 0) >= 0 ? "+" : ""}{s.pct ?? 0}%
+              <div style={{ fontWeight: 700, color: C.white }}>
+                {hasP ? `${cur}${Number(s.price).toLocaleString(isUs ? "en-US" : "en-IN", { maximumFractionDigits: 2 })}` : "N/A"}
               </div>
-              <div style={{ color: C.text }}>{(s.pe ?? 24.2).toFixed(1)}x</div>
-              <div style={{ color: C.green, fontWeight: 600 }}>{(s.roe ?? 21.4).toFixed(1)}%</div>
-              <div style={{ color: rsi > 65 ? C.amber : C.proBlueLight }}>{rsi.toFixed(1)}</div>
-              <div style={{ color: C.textSub }}>{s.delivery ?? 64}%</div>
+              <div style={{ color: !hasPct ? C.textMuted : s.pct >= 0 ? C.green : C.red, fontWeight: 600 }}>
+                {hasPct ? `${s.pct >= 0 ? "+" : ""}${s.pct.toFixed(2)}%` : "N/A"}
+              </div>
+              <div style={{ color: C.text }}>{typeof s.high52 === "number" ? `${cur}${s.high52.toFixed(2)}` : "N/A"}</div>
+              <div style={{ color: C.text }}>{typeof s.low52 === "number" ? `${cur}${s.low52.toFixed(2)}` : "N/A"}</div>
+              <div style={{ color: C.textSub }}>{s.volume || "N/A"}</div>
               <div style={{ textAlign: "right" }}>
-                <span style={{ background: "rgba(16,185,129,0.14)", border: `1px solid ${C.green}`, color: C.green, padding: "3px 8px", borderRadius: 4, fontSize: 10, fontWeight: 700 }}>
-                  {signal}
+                <span style={{ background: "rgba(96,165,250,0.12)", border: `1px solid ${C.proBlueLight}`, color: C.proBlueLight, padding: "3px 8px", borderRadius: 4, fontSize: 10, fontWeight: 700 }}>
+                  {s.dataStatus || "UNAVAILABLE"}
                 </span>
               </div>
             </div>
@@ -967,10 +1171,12 @@ function WatchlistManagerView({
         </div>
 
         {filtered.map((item) => {
+          const hasPrice = typeof item.price === "number" && Number.isFinite(item.price) && item.price > 0;
           const isUp = (item.pct ?? 0) >= 0;
-          const low52 = item.low52 || +(item.price * 0.78).toFixed(1);
-          const high52 = item.high52 || +(item.price * 1.18).toFixed(1);
-          const rangePct = Math.min(100, Math.max(5, ((item.price - low52) / Math.max(1, high52 - low52)) * 100));
+          const hasRange = hasPrice && typeof item.low52 === "number" && typeof item.high52 === "number";
+          const low52 = hasRange ? item.low52 : null;
+          const high52 = hasRange ? item.high52 : null;
+          const rangePct = hasRange ? Math.min(100, Math.max(5, ((item.price - low52) / Math.max(1, high52 - low52)) * 100)) : 50;
 
           return (
             <div
@@ -994,24 +1200,27 @@ function WatchlistManagerView({
                 <MiniSparkline up={isUp} />
               </div>
               <div style={{ fontWeight: 700, color: C.white, fontSize: 13 }}>
-                {Number(item.price).toLocaleString("en-IN", { maximumFractionDigits: 2 })}
+                {hasPrice ? Number(item.price).toLocaleString("en-IN", { maximumFractionDigits: 2 }) : "N/A"}
               </div>
-              <div style={{ color: isUp ? C.green : C.red, fontWeight: 600 }}>
-                {isUp ? "+" : ""}{Number(item.change || 0).toFixed(2)} ({isUp ? "+" : ""}{item.pct || 0}%)
+              <div style={{ color: typeof item.pct !== "number" ? C.textMuted : isUp ? C.green : C.red, fontWeight: 600 }}>
+                {typeof item.change === "number" && typeof item.pct === "number"
+                  ? `${isUp ? "+" : ""}${item.change.toFixed(2)} (${isUp ? "+" : ""}${item.pct.toFixed(2)}%)`
+                  : "—"}
               </div>
               <div style={{ paddingRight: 16 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", fontSize: 9.5, color: C.textMuted, marginBottom: 4 }}>
-                  <span>L: {low52}</span>
-                  <span>H: {high52}</span>
+                  <span>L: {low52 ?? "N/A"}</span>
+                  <span>H: {high52 ?? "N/A"}</span>
                 </div>
                 <div style={{ height: 5, background: "#07080C", borderRadius: 3, overflow: "hidden", border: `1px solid ${C.border}` }}>
-                  <div style={{ width: `${rangePct}%`, height: "100%", background: isUp ? C.green : C.proBlueLight }} />
+                  <div style={{ width: `${rangePct}%`, height: "100%", background: hasRange ? (isUp ? C.green : C.proBlueLight) : C.border }} />
                 </div>
               </div>
               <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
                 <button
-                  onClick={() => onExecuteOrder({ sym: item.sym, side: "BUY", qty: 10, price: item.price, type: "WATCHLIST_BUY", assetType: "STOCK" })}
-                  style={{ background: C.green, color: "#05070B", border: "none", borderRadius: 4, padding: "5px 10px", fontSize: 10.5, fontWeight: 800, cursor: "pointer", fontFamily: FONT_MONO }}
+                  disabled={!hasPrice}
+                  onClick={() => hasPrice && onExecuteOrder({ sym: item.sym, side: "BUY", qty: 10, price: item.price, type: "WATCHLIST_BUY", assetType: "STOCK" })}
+                  style={{ background: hasPrice ? C.green : C.border, color: "#05070B", border: "none", borderRadius: 4, padding: "5px 10px", fontSize: 10.5, fontWeight: 800, cursor: hasPrice ? "pointer" : "not-allowed", fontFamily: FONT_MONO }}
                 >
                   BUY
                 </button>
@@ -1074,7 +1283,7 @@ function DetailedWalletView({
   function handleDeposit(amt: number) {
     onAddCash(amt, paymentMethod);
     setTxHistory((prev) => [
-      { id: `TXN-${Math.floor(Math.random() * 90000 + 10000)}`, date: "Just now", method: paymentMethod, type: "DEPOSIT", amount: amt, status: "SETTLED" },
+      { id: `TXN-${Date.now().toString().slice(-5)}`, date: "Just now", method: paymentMethod, type: "DEPOSIT", amount: amt, status: "SETTLED" },
       ...prev,
     ]);
   }
@@ -1084,7 +1293,7 @@ function DetailedWalletView({
     if (amt <= 0) return;
     onWithdrawCash(amt);
     setTxHistory((prev) => [
-      { id: `TXN-${Math.floor(Math.random() * 90000 + 10000)}`, date: "Just now", method: "IMPS Instant Payout", type: "WITHDRAWAL", amount: amt, status: "PROCESSED" },
+      { id: `TXN-${Date.now().toString().slice(-5)}`, date: "Just now", method: "IMPS Instant Payout", type: "WITHDRAWAL", amount: amt, status: "PROCESSED" },
       ...prev,
     ]);
   }
@@ -1344,6 +1553,7 @@ function ExploreStocksHub({
   setWatchlist,
   cashBalance,
   userTier,
+  fxInfo,
   activeHubTab,
   setActiveHubTab,
   onOpenStockInTerminal,
@@ -1358,6 +1568,7 @@ function ExploreStocksHub({
   setWatchlist: (fn: any) => void;
   cashBalance: number;
   userTier: UserTier;
+  fxInfo: FxRateInfo;
   activeHubTab: HubTab;
   setActiveHubTab: (t: HubTab) => void;
   onOpenStockInTerminal: (sym: string, name: string, cat: string) => void;
@@ -1365,14 +1576,20 @@ function ExploreStocksHub({
   onAddCash: (amt: number, method: string) => void;
   onWithdrawCash: (amt: number) => void;
 }) {
-  const gainers = useMemo(() => prices.filter((p) => (p.pct ?? 0) >= 0).slice(0, 6), [prices]);
-  const losers = useMemo(() => prices.filter((p) => (p.pct ?? 0) < 0).slice(0, 5), [prices]);
+  const gainers = useMemo(
+    () => prices.filter((p) => typeof p.price === "number" && typeof p.pct === "number" && p.pct >= 0).slice(0, 6),
+    [prices]
+  );
+  const losers = useMemo(
+    () => prices.filter((p) => typeof p.price === "number" && typeof p.pct === "number" && p.pct < 0).slice(0, 5),
+    [prices]
+  );
 
   if (activeHubTab === "PortfolioDetail") {
-    return <FullPortfolioAndAIView positions={positions} prices={prices} cashBalance={cashBalance} userTier={userTier} stocksOnly={false} onOpenStockInTerminal={onOpenStockInTerminal} onExecuteOrder={onExecuteOrder} />;
+    return <FullPortfolioAndAIView positions={positions} prices={prices} cashBalance={cashBalance} userTier={userTier} fxInfo={fxInfo} stocksOnly={false} onOpenStockInTerminal={onOpenStockInTerminal} onExecuteOrder={onExecuteOrder} />;
   }
   if (activeHubTab === "My Stocks") {
-    return <FullPortfolioAndAIView positions={positions} prices={prices} cashBalance={cashBalance} userTier={userTier} stocksOnly={true} onOpenStockInTerminal={onOpenStockInTerminal} onExecuteOrder={onExecuteOrder} />;
+    return <FullPortfolioAndAIView positions={positions} prices={prices} cashBalance={cashBalance} userTier={userTier} fxInfo={fxInfo} stocksOnly={true} onOpenStockInTerminal={onOpenStockInTerminal} onExecuteOrder={onExecuteOrder} />;
   }
   if (activeHubTab === "Watchlist") {
     return <WatchlistManagerView prices={prices} watchlist={watchlist} setWatchlist={setWatchlist} onOpenStockInTerminal={onOpenStockInTerminal} onExecuteOrder={onExecuteOrder} />;
@@ -1401,18 +1618,41 @@ function ExploreStocksHub({
   if (activeHubTab === "Orders") {
     return (
       <div style={{ padding: "28px 4%", background: C.bg, minHeight: "82vh", color: C.text }}>
-        <h2 style={{ fontFamily: FONT_DISPLAY, fontSize: 22, fontWeight: 700, color: C.white, marginBottom: 16 }}>Executed Order &amp; ASBA Book ({orders.length})</h2>
-        <div style={{ background: C.bgCard, border: `1px solid ${C.border}`, borderRadius: 10, overflow: "hidden", fontFamily: FONT_MONO }}>
-          {orders.map((o) => (
-            <div key={o.id} style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1.5fr 1fr 1.2fr 1fr", padding: "12px 20px", borderBottom: `1px solid ${C.border}`, fontSize: 12 }}>
-              <span style={{ color: C.proBlueLight }}>{o.id}</span>
-              <span>{o.time}</span>
-              <strong style={{ color: C.white }}>{o.sym}</strong>
-              <span style={{ color: o.side === "BUY" ? C.green : C.red, fontWeight: 700 }}>{o.side} ({o.type})</span>
-              <span>{o.qty} @ {o.price}</span>
-              <span style={{ color: C.green, textAlign: "right" }}>{o.status}</span>
-            </div>
-          ))}
+        <h2 style={{ fontFamily: FONT_DISPLAY, fontSize: 22, fontWeight: 700, color: C.white, marginBottom: 16 }}>
+          Simulated Paper Order &amp; ASBA Book ({orders.length})
+        </h2>
+        <div className="responsive-data-table" style={{ background: C.bgCard, border: `1px solid ${C.border}`, borderRadius: 10, overflow: "hidden", fontFamily: FONT_MONO }}>
+          <div style={{ display: "grid", gridTemplateColumns: "0.9fr 0.8fr 1.1fr 1.2fr 1.2fr 1.4fr 1fr", padding: "10px 20px", borderBottom: `1px solid ${C.border}`, fontSize: 10.5, color: C.textSub, fontWeight: 700 }}>
+            <span>ORDER ID</span>
+            <span>TIME</span>
+            <span>INSTRUMENT</span>
+            <span>SIDE / TYPE</span>
+            <span>NATIVE FILL</span>
+            <span>INR MARGIN / FX</span>
+            <span style={{ textAlign: "right" }}>STATUS</span>
+          </div>
+          {orders.map((o) => {
+            const isUs = o.currency === "USD" || isUsEquitySymbol(o.sym);
+            const cur = isUs ? "$" : "₹";
+            const nativeTotal = o.qty * o.price;
+            const inrEq = o.inrValue ?? (isUs ? undefined : nativeTotal);
+            return (
+              <div key={o.id} style={{ display: "grid", gridTemplateColumns: "0.9fr 0.8fr 1.1fr 1.2fr 1.2fr 1.4fr 1fr", padding: "12px 20px", borderBottom: `1px solid ${C.border}`, fontSize: 12, alignItems: "center" }}>
+                <span style={{ color: C.proBlueLight }}>{o.id}</span>
+                <span>{o.time}</span>
+                <strong style={{ color: C.white }}>{o.sym}</strong>
+                <span style={{ color: o.side === "BUY" ? C.green : C.red, fontWeight: 700 }}>{o.side} ({o.type})</span>
+                <span>
+                  {o.qty} @ {cur}{o.price.toLocaleString(isUs ? "en-US" : "en-IN", { maximumFractionDigits: 2 })}
+                </span>
+                <span style={{ color: C.textSub, fontSize: 11 }}>
+                  {inrEq !== undefined ? `₹${inrEq.toLocaleString("en-IN", { maximumFractionDigits: 2 })}` : "—"}
+                  {isUs && o.fxRateUsed ? ` (@ ₹${o.fxRateUsed.toFixed(2)}/USD)` : ""}
+                </span>
+                <span style={{ color: C.green, textAlign: "right", fontSize: 11 }}>{o.status}</span>
+              </div>
+            );
+          })}
         </div>
       </div>
     );
@@ -1425,8 +1665,11 @@ function ExploreStocksHub({
           <h2 style={{ fontFamily: FONT_DISPLAY, fontSize: 19, fontWeight: 700, color: C.white, margin: 0 }}>Top Gainers Today</h2>
           <span onClick={() => setActiveHubTab("Terminal")} style={{ fontSize: 12.5, color: C.proBlueLight, cursor: "pointer", fontWeight: 600 }}>Open Full Terminal</span>
         </div>
-        <div style={{ background: C.bgCard, border: `1px solid ${C.border}`, borderRadius: 10, overflow: "hidden" }}>
-          {gainers.map((stock, i) => (
+        <div className="responsive-data-table" style={{ background: C.bgCard, border: `1px solid ${C.border}`, borderRadius: 10, overflow: "hidden" }}>
+          {gainers.map((stock, i) => {
+            const isUS = stock.cat === "US_EQUITY" || (!stock.sym.includes(".NS") && !stock.sym.includes(".BO") && !stock.sym.includes(" ") && stock.sym.length <= 5);
+            const livePrice = Number(stock.price || 0);
+            return (
             <div
               key={stock.sym}
               onClick={() => onOpenStockInTerminal(stock.sym, stock.name || stock.sym, stock.cat || "EQUITY")}
@@ -1441,24 +1684,34 @@ function ExploreStocksHub({
             >
               <div>
                 <div style={{ fontWeight: 600, fontSize: 14, color: C.white }}>{stock.name || stock.sym}</div>
-                <div style={{ fontSize: 11.5, color: C.textMuted, fontFamily: FONT_MONO }}>{stock.sym}</div>
+                <div style={{ fontSize: 11.5, color: C.textSub, fontFamily: FONT_MONO }}>{stock.sym}</div>
               </div>
               <MiniSparkline up={true} />
               <div style={{ fontFamily: FONT_MONO }}>
-                <div style={{ fontWeight: 700, fontSize: 13.5, color: C.white }}>INR {Number(stock.price).toLocaleString("en-IN", { maximumFractionDigits: 2 })}</div>
-                <div style={{ fontSize: 11.5, color: C.green }}>+{Number(stock.change || 12.4).toFixed(2)} (+{Math.abs(Number(stock.pct || 2.1)).toFixed(2)}%)</div>
+                <div style={{ fontWeight: 700, fontSize: 13.5, color: C.white }}>
+                  {isUS ? `$${livePrice.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : `INR ${livePrice.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`}
+                </div>
+                <div style={{ fontSize: 11.5, color: C.green }}>
+                  +{Number(stock.change ?? 0).toFixed(2)} (+{Math.abs(Number(stock.pct ?? 0)).toFixed(2)}%)
+                </div>
               </div>
-              <div style={{ fontFamily: FONT_MONO, fontSize: 13, color: C.text }}>52W H: {stock.high52 || (stock.price * 1.14).toFixed(0)}</div>
-              <div style={{ fontFamily: FONT_MONO, fontSize: 13, color: C.text, textAlign: "right" }}>{stock.vol || "2,12,29,985"}</div>
+              <div style={{ fontFamily: FONT_MONO, fontSize: 13, color: C.text }}>
+                52W H: {typeof stock.high52 === "number" ? (isUS ? `$${stock.high52.toLocaleString("en-US", { maximumFractionDigits: 2 })}` : stock.high52.toLocaleString("en-IN", { maximumFractionDigits: 2 })) : "N/A"}
+              </div>
+              <div style={{ fontFamily: FONT_MONO, fontSize: 13, color: C.text, textAlign: "right" }}>{stock.vol || "N/A"}</div>
             </div>
-          ))}
+            );
+          })}
         </div>
       </div>
 
       <div>
         <h2 style={{ fontFamily: FONT_DISPLAY, fontSize: 19, fontWeight: 700, color: C.white, margin: "0 0 12px" }}>Top Losers Today</h2>
-        <div style={{ background: C.bgCard, border: `1px solid ${C.border}`, borderRadius: 10, overflow: "hidden" }}>
-          {losers.map((stock, i) => (
+        <div className="responsive-data-table" style={{ background: C.bgCard, border: `1px solid ${C.border}`, borderRadius: 10, overflow: "hidden" }}>
+          {losers.map((stock, i) => {
+            const isUS = stock.cat === "US_EQUITY" || (!stock.sym.includes(".NS") && !stock.sym.includes(".BO") && !stock.sym.includes(" ") && stock.sym.length <= 5);
+            const livePrice = Number(stock.price || 0);
+            return (
             <div
               key={`${stock.sym}-loser`}
               onClick={() => onOpenStockInTerminal(stock.sym, stock.name || stock.sym, stock.cat || "EQUITY")}
@@ -1473,17 +1726,24 @@ function ExploreStocksHub({
             >
               <div>
                 <div style={{ fontWeight: 600, fontSize: 14, color: C.white }}>{stock.name || stock.sym}</div>
-                <div style={{ fontSize: 11.5, color: C.textMuted, fontFamily: FONT_MONO }}>{stock.sym}</div>
+                <div style={{ fontSize: 11.5, color: C.textSub, fontFamily: FONT_MONO }}>{stock.sym}</div>
               </div>
               <MiniSparkline up={false} />
               <div style={{ fontFamily: FONT_MONO }}>
-                <div style={{ fontWeight: 700, fontSize: 13.5, color: C.white }}>INR {Number(stock.price).toLocaleString("en-IN", { maximumFractionDigits: 2 })}</div>
-                <div style={{ fontSize: 11.5, color: C.red }}>-{Math.abs(Number(stock.change || 9.4)).toFixed(2)} (-{Math.abs(Number(stock.pct || 0.84)).toFixed(2)}%)</div>
+                <div style={{ fontWeight: 700, fontSize: 13.5, color: C.white }}>
+                  {isUS ? `$${livePrice.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : `INR ${livePrice.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`}
+                </div>
+                <div style={{ fontSize: 11.5, color: C.red }}>
+                  -{Math.abs(Number(stock.change ?? 0)).toFixed(2)} (-{Math.abs(Number(stock.pct ?? 0)).toFixed(2)}%)
+                </div>
               </div>
-              <div style={{ fontFamily: FONT_MONO, fontSize: 13, color: C.text }}>52W L: {stock.low52 || (stock.price * 0.82).toFixed(0)}</div>
-              <div style={{ fontFamily: FONT_MONO, fontSize: 13, color: C.text, textAlign: "right" }}>{stock.vol || "54,74,207"}</div>
+              <div style={{ fontFamily: FONT_MONO, fontSize: 13, color: C.text }}>
+                52W L: {typeof stock.low52 === "number" ? (isUS ? `$${stock.low52.toLocaleString("en-US", { maximumFractionDigits: 2 })}` : stock.low52.toLocaleString("en-IN", { maximumFractionDigits: 2 })) : "N/A"}
+              </div>
+              <div style={{ fontFamily: FONT_MONO, fontSize: 13, color: C.text, textAlign: "right" }}>{stock.vol || "N/A"}</div>
             </div>
-          ))}
+            );
+          })}
         </div>
       </div>
     </div>
@@ -1491,11 +1751,19 @@ function ExploreStocksHub({
 }
 
 // ─── STANDARD TERMINAL, MUTUAL FUNDS, AI ADVISOR & NAVIGATION ────────────────
-function StandardTerminalPage({ prices, watchlist, setWatchlist, selectedSym, setSelectedSym, onExecuteOrder, onUpgrade }: any) {
+function StandardTerminalPage({ prices, watchlist, setWatchlist, selectedSym, setSelectedSym, cashBalance = 0, fxInfo, onExecuteOrder, onUpgrade }: any) {
   const [chartRange, setChartRange] = useState("1d");
   const [side, setSide] = useState<"BUY" | "SELL">("BUY");
   const [qty, setQty] = useState("10");
-  const activeAsset = prices.find((p: any) => p.sym === selectedSym) || prices[0] || { sym: selectedSym, price: 1390.7, change: 0, pct: 0, cat: "EQUITY" };
+  const [orderNotice, setOrderNotice] = useState<ExecuteOrderResult | null>(null);
+  const activeAsset = prices.find((p: any) => p.sym === selectedSym) || prices[0] || { sym: selectedSym, price: null, change: null, pct: null, cat: "EQUITY", dataStatus: "UNAVAILABLE" };
+  const isUs = isUsEquitySymbol(activeAsset.sym, "STOCK", activeAsset.cat);
+  const curSym = isUs ? "$" : "₹";
+  const hasPrice = typeof activeAsset.price === "number" && Number.isFinite(activeAsset.price) && activeAsset.price > 0;
+  const parsedQty = Math.max(1, Number(qty) || 1);
+  const nativeTotal = hasPrice ? +(parsedQty * Number(activeAsset.price)).toFixed(2) : 0;
+  const fxUsable = fxInfo ? isFxUsable(fxInfo) : false;
+  const inrEq = isUs ? (hasPrice && fxUsable && fxInfo.rate ? +(nativeTotal * fxInfo.rate).toFixed(2) : null) : nativeTotal;
 
   return (
     <div style={{ background: C.bg, minHeight: "100vh", color: C.text, padding: "14px 2%", fontFamily: FONT_BODY }}>
@@ -1512,10 +1780,12 @@ function StandardTerminalPage({ prices, watchlist, setWatchlist, selectedSym, se
           <div style={{ overflowY: "auto", maxHeight: 560 }}>
             {watchlist.map((w: any) => {
               const live = prices.find((p: any) => p.sym === w.sym);
+              const wIsUs = isUsEquitySymbol(w.sym, "STOCK", w.cat);
+              const wHasPrice = typeof live?.price === "number" && Number.isFinite(live.price) && live.price > 0;
               return (
                 <div key={w.sym} onClick={() => setSelectedSym(w.sym)} style={{ padding: "10px 14px", borderBottom: `1px solid ${C.border}`, cursor: "pointer", background: selectedSym === w.sym ? "rgba(109, 40, 217, 0.14)" : "transparent", display: "flex", justifyContent: "space-between", fontFamily: FONT_MONO, fontSize: 12 }}>
                   <strong style={{ color: C.white }}>{w.sym}</strong>
-                  <span>{Number(live?.price || w.base || 100).toLocaleString("en-IN", { maximumFractionDigits: 2 })}</span>
+                  <span>{wHasPrice ? `${wIsUs ? "$" : "₹"}${Number(live.price).toLocaleString(wIsUs ? "en-US" : "en-IN", { maximumFractionDigits: 2 })}` : "N/A"}</span>
                 </div>
               );
             })}
@@ -1523,9 +1793,29 @@ function StandardTerminalPage({ prices, watchlist, setWatchlist, selectedSym, se
         </div>
 
         <div style={{ background: C.bgCard, border: `1px solid ${C.border}`, borderRadius: 8, padding: 18 }}>
-          <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 12 }}>
-            <span style={{ fontSize: 22, fontWeight: 700, color: C.white }}>{activeAsset.sym}</span>
-            <span style={{ fontSize: 22, fontWeight: 700, color: C.white, fontFamily: FONT_MONO }}>INR {Number(activeAsset.price).toLocaleString("en-IN", { maximumFractionDigits: 2 })}</span>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12, flexWrap: "wrap", gap: 8 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <span style={{ fontSize: 22, fontWeight: 700, color: C.white }}>{activeAsset.sym}</span>
+              <span style={{ fontSize: 10, fontFamily: FONT_MONO, padding: "2px 6px", borderRadius: 4, background: "rgba(245,158,11,0.12)", color: C.amber, border: `1px solid ${C.border}` }}>
+                {formatSourceStatusLabel(activeAsset.dataStatus || (hasPrice ? "DELAYED" : "UNAVAILABLE"), activeAsset.provider)}
+              </span>
+            </div>
+            <span style={{ fontSize: 22, fontWeight: 700, color: C.white, fontFamily: FONT_MONO }}>
+              {hasPrice ? `${isUs ? "$" : "INR "}${Number(activeAsset.price).toLocaleString(isUs ? "en-US" : "en-IN", { maximumFractionDigits: 2 })}` : "N/A"}
+            </span>
+          </div>
+          <div style={{ marginBottom: 10 }}>
+            <DataProvenanceStrip
+              compact={true}
+              provider={activeAsset.provider || "Market Feed"}
+              exchange={activeAsset.exchange || (isUs ? "NASDAQ" : "NSE")}
+              instrument={activeAsset.instrument || activeAsset.sym}
+              currency={activeAsset.currency || (isUs ? "USD" : "INR")}
+              marketTimeMs={activeAsset.marketTimeMs ?? null}
+              fetchedAtMs={activeAsset.fetchedAtMs ?? null}
+              dataStatus={activeAsset.dataStatus || (hasPrice ? "DELAYED" : "UNAVAILABLE")}
+              calculationMethod={activeAsset.calculationMethod || "Direct Exchange Prev-Close Delta"}
+            />
           </div>
           <div style={{ display: "flex", gap: 6, marginBottom: 12 }}>
             {["1d", "5d", "1mo", "6mo", "1y"].map((r) => (
@@ -1534,12 +1824,12 @@ function StandardTerminalPage({ prices, watchlist, setWatchlist, selectedSym, se
               </button>
             ))}
           </div>
-          <InteractiveStockChart symbol={activeAsset.sym} currentPrice={activeAsset.price} range={chartRange} isPro={false} height={280} onExecuteOrder={onExecuteOrder} />
+          <InteractiveStockChart symbol={activeAsset.sym} currentPrice={hasPrice ? Number(activeAsset.price) : null} range={chartRange} isPro={false} height={280} onExecuteOrder={onExecuteOrder} />
         </div>
 
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
           <div style={{ background: C.bgCard, border: `1px solid ${C.border}`, borderRadius: 8, padding: 18 }}>
-            <div style={{ fontFamily: FONT_MONO, fontSize: 11, fontWeight: 700, color: C.textSub, marginBottom: 12 }}>ORDER TICKET | {activeAsset.sym}</div>
+            <div style={{ fontFamily: FONT_MONO, fontSize: 11, fontWeight: 700, color: C.textSub, marginBottom: 12 }}>SIMULATED PAPER TICKET | {activeAsset.sym}</div>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, marginBottom: 12 }}>
               {(["BUY", "SELL"] as const).map((s) => (
                 <button key={s} onClick={() => setSide(s)} style={{ background: side === s ? (s === "BUY" ? C.green : C.red) : "#07080C", color: side === s ? "#07080C" : C.textSub, border: `1px solid ${C.border}`, padding: "9px", borderRadius: 6, fontWeight: 700, fontSize: 12, cursor: "pointer", fontFamily: FONT_MONO }}>
@@ -1547,13 +1837,40 @@ function StandardTerminalPage({ prices, watchlist, setWatchlist, selectedSym, se
                 </button>
               ))}
             </div>
-            <input type="number" min={1} value={qty} onChange={(e) => setQty(e.target.value)} style={{ width: "100%", background: "#07080C", border: `1px solid ${C.border}`, borderRadius: 6, padding: "9px 10px", color: C.white, fontFamily: FONT_MONO, fontSize: 13, boxSizing: "border-box", marginBottom: 12 }} />
+            <input type="number" min={1} value={qty} onChange={(e) => setQty(e.target.value)} style={{ width: "100%", background: "#07080C", border: `1px solid ${C.border}`, borderRadius: 6, padding: "9px 10px", color: C.white, fontFamily: FONT_MONO, fontSize: 13, boxSizing: "border-box", marginBottom: 10 }} />
+            <div style={{ fontFamily: FONT_MONO, fontSize: 11, color: C.textSub, marginBottom: 10, display: "flex", flexDirection: "column", gap: 4 }}>
+              <div style={{ display: "flex", justifyContent: "space-between" }}>
+                <span>NATIVE VALUE:</span>
+                <strong style={{ color: C.white }}>{hasPrice ? `${curSym}${nativeTotal.toLocaleString(isUs ? "en-US" : "en-IN", { maximumFractionDigits: 2 })}` : "N/A"}</strong>
+              </div>
+              {isUs && (
+                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                  <span>INR MARGIN REQ:</span>
+                  <strong style={{ color: inrEq !== null ? (side === "BUY" && inrEq > cashBalance ? C.red : C.white) : C.amber }}>
+                    {inrEq !== null && fxInfo?.rate ? `₹${inrEq.toLocaleString("en-IN", { maximumFractionDigits: 2 })} (@ ₹${fxInfo.rate.toFixed(2)})` : "FX Unavailable"}
+                  </strong>
+                </div>
+              )}
+            </div>
             <button
-              onClick={() => onExecuteOrder({ sym: activeAsset.sym, side, qty: Math.max(1, Number(qty) || 1), price: activeAsset.price, type: "CNC_MARKET", assetType: "STOCK" })}
-              style={{ width: "100%", background: side === "BUY" ? C.green : C.red, color: "#07080C", border: "none", padding: "11px", borderRadius: 6, fontWeight: 700, fontSize: 12.5, cursor: "pointer", fontFamily: FONT_MONO }}
+              disabled={!hasPrice}
+              onClick={() => {
+                if (!hasPrice) return;
+                const res = onExecuteOrder({ sym: activeAsset.sym, side, qty: parsedQty, price: activeAsset.price, type: "CNC_MARKET", assetType: "STOCK" });
+                if (res) {
+                  setOrderNotice(res);
+                  setTimeout(() => setOrderNotice(null), 5000);
+                }
+              }}
+              style={{ width: "100%", background: hasPrice ? (side === "BUY" ? C.green : C.red) : C.border, color: "#07080C", border: "none", padding: "11px", borderRadius: 6, fontWeight: 700, fontSize: 12.5, cursor: hasPrice ? "pointer" : "not-allowed", fontFamily: FONT_MONO }}
             >
-              SUBMIT {side} ORDER
+              {hasPrice ? `SIMULATE ${side} ORDER (${curSym}${Number(activeAsset.price).toFixed(2)})` : "QUOTE UNAVAILABLE"}
             </button>
+            {orderNotice && (
+              <div style={{ marginTop: 10, padding: "8px 10px", borderRadius: 6, fontSize: 11, fontFamily: FONT_MONO, background: orderNotice.ok ? "rgba(16,185,129,0.14)" : "rgba(239,68,68,0.14)", border: `1px solid ${orderNotice.ok ? C.green : C.red}`, color: orderNotice.ok ? C.green : C.red }}>
+                {orderNotice.message}
+              </div>
+            )}
           </div>
           <button onClick={onUpgrade} style={{ background: C.proBlueMid, color: C.white, border: "none", padding: "12px", borderRadius: 6, fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: FONT_MONO }}>
             SWITCH TO PRO L2 + ORDER BLOCK DESK
@@ -1653,652 +1970,6 @@ function AIAdvisorPage({ prices, userTier }: { prices: any[]; userTier: UserTier
           <button onClick={() => send(input)} style={{ background: isPro ? C.proBlueMid : C.accent, color: C.white, border: "none", borderRadius: 6, padding: "10px 20px", fontWeight: 600, cursor: "pointer" }}>Transmit</button>
         </div>
       </div>
-    </div>
-  );
-}
-
-function ArrowRightIcon({ size = 15, color = "currentColor" }: { size?: number; color?: string }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
-      <line x1="5" y1="12" x2="19" y2="12" />
-      <polyline points="12 5 19 12 12 19" />
-    </svg>
-  );
-}
-
-function ShieldCheckIcon({ size = 16, color = "#2ee59d" }: { size?: number; color?: string }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-      <polyline points="9 12 11 14 15 10" />
-    </svg>
-  );
-}
-
-function ZapIcon({ size = 16, color = "#60A5FA" }: { size?: number; color?: string }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
-    </svg>
-  );
-}
-
-function LayersIcon({ size = 16, color = "#A78BFA" }: { size?: number; color?: string }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <polygon points="12 2 2 7 12 12 22 7 12 2" />
-      <polyline points="2 17 12 22 22 17" />
-      <polyline points="2 12 12 17 22 12" />
-    </svg>
-  );
-}
-
-function ServerIcon({ size = 16, color = "#38bdf8" }: { size?: number; color?: string }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <rect x="2" y="2" width="20" height="8" rx="2" ry="2" />
-      <rect x="2" y="14" width="20" height="8" rx="2" ry="2" />
-      <line x1="6" y1="6" x2="6.01" y2="6" />
-      <line x1="6" y1="18" x2="6.01" y2="18" />
-    </svg>
-  );
-}
-
-function CheckmarkIcon({ size = 13, color = "#2ee59d" }: { size?: number; color?: string }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round">
-      <polyline points="20 6 9 17 4 12" />
-    </svg>
-  );
-}
-
-function CrossIcon({ size = 13, color = "#ef4444" }: { size?: number; color?: string }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round">
-      <line x1="18" y1="6" x2="6" y2="18" />
-      <line x1="6" y1="6" x2="18" y2="18" />
-    </svg>
-  );
-}
-
-function HomePage({
-  isLoggedIn,
-  onOpenExplore,
-  onOpenTerminal,
-}: {
-  isLoggedIn: boolean;
-  onOpenExplore: () => void;
-  onOpenTerminal: () => void;
-}) {
-  const benchmarkIndices = [
-    { sym: "NIFTY 50", val: "24,852.15", change: "+168.40", pct: "+0.68%", up: true, high: "24,890", low: "24,710" },
-    { sym: "SENSEX", val: "81,455.40", change: "+502.10", pct: "+0.62%", up: true, high: "81,620", low: "81,040" },
-    { sym: "BANK NIFTY", val: "51,980.20", change: "+432.80", pct: "+0.84%", up: true, high: "52,140", low: "51,620" },
-    { sym: "NASDAQ 100", val: "20,410.80", change: "+229.40", pct: "+1.14%", up: true, high: "20,480", low: "20,210" },
-    { sym: "S&P 500", val: "5,864.20", change: "+30.25", pct: "+0.52%", up: true, high: "5,880", low: "5,840" },
-    { sym: "INDIA 10Y G-SEC", val: "6.78%", change: "-0.02%", pct: "-0.29%", up: false, high: "6.81%", low: "6.77%" },
-  ];
-
-  const techPillars = [
-    {
-      title: "20-Level DMA Depth & Algorithmic Router",
-      tag: "LEVEL-2 MICROSTRUCTURE",
-      color: C.proBlueLight,
-      desc: "Direct exchange market depth providing tick-by-tick visibility into orderbook queues, iceberg absorptions, and Smart Order Routing (SOR) across NSE/BSE and US exchanges.",
-      bullets: [
-        "Full 20-level bid/ask depth with queue priority",
-        "Algorithmic execution: VWAP, TWAP, Iceberg & SOR",
-        "Sub-millisecond execution pipeline with DMA gateway",
-      ],
-    },
-    {
-      title: "OrderBlock Engine & Liquidity X-Ray",
-      tag: "LIQUIDITY PROFILING",
-      color: "#2ee59d",
-      desc: "Institutional order block detection identifying high-volume institutional accumulation zones, Fair Value Gaps (FVG), and liquidity stop-run pools before retail breakout traps.",
-      bullets: [
-        "Unmitigated demand/supply zone heatmaps",
-        "Equal highs & lows buy/sell-stop pool discovery",
-        "Real-time institutional volume absorption detection",
-      ],
-    },
-    {
-      title: "Maestro 6-Agent Parallel Quant Grid",
-      tag: "MULTI-AGENT REASONING",
-      color: C.accentLight,
-      desc: "Six dedicated quant reasoning agents executing concurrent evaluations of fundamental DCF intrinsic value, 25-delta volatility skew surfaces, macro correlation, and 5Y factor backtests.",
-      bullets: [
-        "6 parallel specialized quantitative research agents",
-        "Options Greeks matrix with live volatility surfaces",
-        "VectorBT walk-forward factor backtesting models",
-      ],
-    },
-    {
-      title: "Primary Market IPOs & Wealth Management",
-      tag: "CAPITAL DISTRIBUTION",
-      color: "#fbbf24",
-      desc: "Comprehensive primary markets desk featuring real-time Mainboard and SME IPO subscription meters, Grey Market Premium (GMP) radar, direct mutual funds, and automated SIP ladders.",
-      bullets: [
-        "Mainboard & SME IPO desk with live GMP analytics",
-        "Direct zero-commission mutual funds & SIPs",
-        "Portfolio health diagnostics & tax-loss harvesting",
-      ],
-    },
-  ];
-
-  const comparisonRows = [
-    { metric: "Execution Latency", retail: "250 - 500 ms (Retail queue)", grandline: "< 1.2 ms (Direct Market Access DMA)" },
-    { metric: "Market Depth Visibility", retail: "5 Levels (Retail limited)", grandline: "Full 20 Levels Live DMA Depth" },
-    { metric: "Liquidity Analysis", retail: "Standard candlesticks & lag indicators", grandline: "OrderBlock zones & Equal-Highs Liquidity Pools" },
-    { metric: "Algorithmic Order Types", retail: "Basic Limit / Market orders only", grandline: "VWAP, TWAP, Iceberg, SOR & Grid execution" },
-    { metric: "Quantitative Intelligence", retail: "None / Generic stock screeners", grandline: "Maestro 6-Agent Parallel Reasoning Desk" },
-    { metric: "Pre-Trade Risk Engine", retail: "Post-execution margin call check", grandline: "Real-time Value-at-Risk (VaR) Sentinel & Circuit breakers" },
-  ];
-
-  return (
-    <div style={{ background: C.bg, minHeight: "100vh", color: C.text, fontFamily: FONT_BODY }}>
-      {/* ─── 1. HERO SECTION ─── */}
-      <section style={{ padding: "84px 6% 72px", textAlign: "center", position: "relative", overflow: "hidden" }}>
-        <div
-          style={{
-            position: "absolute",
-            top: "-120px",
-            left: "50%",
-            transform: "translateX(-50%)",
-            width: "800px",
-            height: "450px",
-            background: "radial-gradient(circle, rgba(37,99,235,0.18) 0%, rgba(109,40,217,0.12) 40%, transparent 70%)",
-            filter: "blur(60px)",
-            pointerEvents: "none",
-            zIndex: 0,
-          }}
-        />
-
-        <div style={{ position: "relative", zIndex: 1, maxWidth: 960, margin: "0 auto" }}>
-          <div style={{ display: "inline-flex", alignItems: "center", gap: 8, background: "rgba(16, 185, 129, 0.12)", border: "1px solid rgba(16, 185, 129, 0.35)", borderRadius: 20, padding: "5px 16px", marginBottom: 26 }}>
-            <span style={{ width: 6, height: 6, borderRadius: "50%", background: C.green, animation: "liveDotBreathing 1.8s infinite" }} />
-            <span style={{ fontFamily: FONT_MONO, fontSize: 11, fontWeight: 700, color: C.green, letterSpacing: "0.08em" }}>
-              SEBI REGISTRATION IN PROCESS · DIRECT MARKET ACCESS PIPELINE {isLoggedIn ? "· AUTHENTICATED" : ""}
-            </span>
-          </div>
-
-          <h1
-            style={{
-              fontFamily: FONT_DISPLAY,
-              fontSize: "clamp(38px, 5.2vw, 68px)",
-              fontWeight: 800,
-              lineHeight: 1.08,
-              margin: "0 auto 22px",
-              color: C.white,
-              letterSpacing: "-0.03em",
-            }}
-          >
-            Institutional Market Infrastructure for Modern Capital
-          </h1>
-
-          <p
-            style={{
-              fontSize: "clamp(15px, 1.8vw, 17px)",
-              color: C.textSub,
-              maxWidth: 720,
-              margin: "0 auto 36px",
-              lineHeight: 1.7,
-            }}
-          >
-            Unified multi-asset algorithmic execution across Indian equities (NSE/BSE), US equities (NYSE/NASDAQ), real-time 20-level market depth, algorithmic OrderBlock &amp; liquidity discovery, and multi-agent quant intelligence.
-          </p>
-
-          <div style={{ display: "flex", gap: 14, justifyContent: "center", flexWrap: "wrap", alignItems: "center" }}>
-            <button
-              onClick={onOpenExplore}
-              style={{
-                background: `linear-gradient(135deg, ${C.proBlueMid}, #1D4ED8)`,
-                color: C.white,
-                border: "none",
-                padding: "14px 34px",
-                borderRadius: 8,
-                fontSize: 14.5,
-                fontWeight: 700,
-                cursor: "pointer",
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 10,
-                fontFamily: FONT_MONO,
-                letterSpacing: "0.02em",
-                boxShadow: "0 8px 30px rgba(37, 99, 235, 0.4), inset 0 1px 0 rgba(255,255,255,0.25)",
-                transition: "all 0.2s cubic-bezier(0.16, 1, 0.3, 1)",
-              }}
-            >
-              <span>Let&apos;s Get Started</span>
-              <ArrowRightIcon size={16} color="#FFFFFF" />
-            </button>
-
-            <button
-              onClick={onOpenTerminal}
-              style={{
-                background: "rgba(255, 255, 255, 0.05)",
-                backdropFilter: "blur(14px)",
-                color: C.white,
-                border: `1px solid ${C.borderGlow}`,
-                padding: "14px 28px",
-                borderRadius: 8,
-                fontSize: 14,
-                fontWeight: 600,
-                cursor: "pointer",
-                fontFamily: FONT_BODY,
-                transition: "all 0.2s ease",
-              }}
-            >
-              Launch Terminal (L2 &amp; Depth)
-            </button>
-          </div>
-
-          {/* Metric Stats Ribbon */}
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
-              gap: 16,
-              marginTop: 64,
-              padding: "24px 20px",
-              background: "rgba(12, 16, 26, 0.72)",
-              backdropFilter: "blur(20px)",
-              border: `1px solid ${C.borderGlow}`,
-              borderRadius: 12,
-              boxShadow: "0 20px 48px rgba(0, 0, 0, 0.5)",
-            }}
-          >
-            <div>
-              <div style={{ fontSize: 26, fontWeight: 800, color: C.white, fontFamily: FONT_MONO }}>INR 18,400+ Cr</div>
-              <div style={{ fontSize: 11, color: C.textSub, marginTop: 4, fontFamily: FONT_BODY }}>Quarterly Volume Processed</div>
-            </div>
-            <div>
-              <div style={{ fontSize: 26, fontWeight: 800, color: C.proBlueLight, fontFamily: FONT_MONO }}>&lt; 1.2 ms</div>
-              <div style={{ fontSize: 11, color: C.textSub, marginTop: 4, fontFamily: FONT_BODY }}>Direct Exchange DMA Latency</div>
-            </div>
-            <div>
-              <div style={{ fontSize: 26, fontWeight: 800, color: C.green, fontFamily: FONT_MONO }}>20 Levels</div>
-              <div style={{ fontSize: 11, color: C.textSub, marginTop: 4, fontFamily: FONT_BODY }}>Real-Time L2 Depth &amp; Liquidity</div>
-            </div>
-            <div>
-              <div style={{ fontSize: 26, fontWeight: 800, color: C.accentLight, fontFamily: FONT_MONO }}>99.99%</div>
-              <div style={{ fontSize: 11, color: C.textSub, marginTop: 4, fontFamily: FONT_BODY }}>Platform Uptime &amp; Broker SLA</div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* ─── 2. LIVE MARKET PULSE & BENCHMARK INDICES ─── */}
-      <section style={{ padding: "40px 6% 60px", borderTop: `1px solid ${C.border}`, borderBottom: `1px solid ${C.border}`, background: "#05070B" }}>
-        <div style={{ maxWidth: 1240, margin: "0 auto" }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", marginBottom: 24, flexWrap: "wrap", gap: 12 }}>
-            <div>
-              <div style={{ fontFamily: FONT_MONO, fontSize: 11, fontWeight: 700, color: C.proBlueLight, letterSpacing: "0.08em", marginBottom: 6 }}>
-                GLOBAL &amp; DOMESTIC MARKET PULSE
-              </div>
-              <h2 style={{ fontFamily: FONT_DISPLAY, fontSize: 26, fontWeight: 800, color: C.white, margin: 0 }}>
-                Real-Time Benchmark Indices &amp; Yields
-              </h2>
-            </div>
-            <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, fontFamily: FONT_MONO, color: C.textMuted }}>
-              <span style={{ width: 6, height: 6, borderRadius: "50%", background: C.green }} />
-              STREAMING DIRECT FEED (NSE · BSE · NASDAQ · CME)
-            </div>
-          </div>
-
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 14 }}>
-            {benchmarkIndices.map((b) => (
-              <div
-                key={b.sym}
-                onClick={onOpenExplore}
-                style={{
-                  background: "rgba(12, 14, 22, 0.82)",
-                  border: `1px solid ${C.border}`,
-                  borderRadius: 10,
-                  padding: "16px",
-                  cursor: "pointer",
-                  transition: "all 0.18s ease",
-                }}
-                onMouseEnter={(e) => {
-                  e.currentTarget.style.borderColor = C.proBlueLight;
-                  e.currentTarget.style.transform = "translateY(-2px)";
-                }}
-                onMouseLeave={(e) => {
-                  e.currentTarget.style.borderColor = C.border;
-                  e.currentTarget.style.transform = "translateY(0)";
-                }}
-              >
-                <div style={{ fontSize: 11, color: C.textSub, fontFamily: FONT_MONO, fontWeight: 700, marginBottom: 8 }}>
-                  {b.sym}
-                </div>
-                <div style={{ fontSize: 20, fontWeight: 800, color: C.white, fontFamily: FONT_MONO }}>
-                  {b.val}
-                </div>
-                <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 6, fontSize: 12, fontWeight: 700, fontFamily: FONT_MONO, color: b.up ? C.green : C.red }}>
-                  <span>{b.change}</span>
-                  <span>({b.pct})</span>
-                </div>
-                <div style={{ display: "flex", justifyContent: "space-between", marginTop: 10, paddingTop: 8, borderTop: `1px solid rgba(255,255,255,0.06)`, fontSize: 10, color: C.textMuted, fontFamily: FONT_MONO }}>
-                  <span>H: {b.high}</span>
-                  <span>L: {b.low}</span>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>
-
-      {/* ─── 3. CORE INSTITUTIONAL CAPABILITIES ─── */}
-      <section style={{ padding: "80px 6%", background: C.bg }}>
-        <div style={{ maxWidth: 1240, margin: "0 auto" }}>
-          <div style={{ textAlign: "center", marginBottom: 54 }}>
-            <div style={{ fontFamily: FONT_MONO, fontSize: 11, fontWeight: 700, color: C.accentLight, letterSpacing: "0.08em", marginBottom: 8 }}>
-              ENGINEERED FOR SYSTEMATIC EDGE
-            </div>
-            <h2 style={{ fontFamily: FONT_DISPLAY, fontSize: "clamp(28px, 3.6vw, 42px)", fontWeight: 800, color: C.white, margin: "0 auto 14px", maxWidth: 780 }}>
-              Advanced Microstructure Tools for Prop Desks &amp; Quantitative Traders
-            </h2>
-            <p style={{ fontSize: 15, color: C.textSub, maxWidth: 620, margin: "0 auto", lineHeight: 1.6 }}>
-              A single institutional suite delivering sub-millisecond execution, liquidity footprint detection, and parallel artificial intelligence models.
-            </p>
-          </div>
-
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 20 }}>
-            {techPillars.map((p) => (
-              <div
-                key={p.title}
-                style={{
-                  background: "rgba(12, 14, 22, 0.8)",
-                  border: `1px solid ${C.border}`,
-                  borderRadius: 12,
-                  padding: "26px",
-                  display: "flex",
-                  flexDirection: "column",
-                  justifyContent: "space-between",
-                  transition: "all 0.2s ease",
-                  position: "relative",
-                  overflow: "hidden",
-                }}
-                onMouseEnter={(e) => {
-                  e.currentTarget.style.borderColor = p.color;
-                  e.currentTarget.style.boxShadow = `0 12px 32px ${p.color}22`;
-                }}
-                onMouseLeave={(e) => {
-                  e.currentTarget.style.borderColor = C.border;
-                  e.currentTarget.style.boxShadow = "none";
-                }}
-              >
-                <div>
-                  <div style={{ display: "inline-block", background: `${p.color}18`, color: p.color, border: `1px solid ${p.color}44`, fontSize: 10, fontWeight: 700, padding: "3px 9px", borderRadius: 4, fontFamily: FONT_MONO, letterSpacing: "0.05em", marginBottom: 16 }}>
-                    {p.tag}
-                  </div>
-                  <h3 style={{ fontSize: 18, fontWeight: 700, color: C.white, margin: "0 0 12px", lineHeight: 1.3 }}>
-                    {p.title}
-                  </h3>
-                  <p style={{ fontSize: 13, color: C.textSub, lineHeight: 1.6, marginBottom: 20 }}>
-                    {p.desc}
-                  </p>
-                  <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
-                    {p.bullets.map((b, i) => (
-                      <div key={i} style={{ display: "flex", alignItems: "flex-start", gap: 8, fontSize: 12, color: C.text, fontFamily: FONT_BODY }}>
-                        <span style={{ color: p.color, marginTop: 1 }}>•</span>
-                        <span>{b}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                <div style={{ marginTop: 24, paddingTop: 16, borderTop: `1px solid ${C.borderGlow}` }}>
-                  <button
-                    onClick={onOpenTerminal}
-                    style={{
-                      background: "transparent",
-                      border: "none",
-                      color: p.color,
-                      fontFamily: FONT_MONO,
-                      fontSize: 12,
-                      fontWeight: 700,
-                      cursor: "pointer",
-                      padding: 0,
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 6,
-                    }}
-                  >
-                    <span>Launch in Terminal</span>
-                    <span>→</span>
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>
-
-      {/* ─── 4. THE ARCHITECTURAL DIFFERENCE: COMPARISON TABLE ─── */}
-      <section style={{ padding: "72px 6%", background: "#05070B", borderTop: `1px solid ${C.border}`, borderBottom: `1px solid ${C.border}` }}>
-        <div style={{ maxWidth: 1000, margin: "0 auto" }}>
-          <div style={{ textAlign: "center", marginBottom: 46 }}>
-            <div style={{ fontFamily: FONT_MONO, fontSize: 11, fontWeight: 700, color: C.proBlueLight, letterSpacing: "0.08em", marginBottom: 8 }}>
-              MICROSTRUCTURE PERFORMANCE
-            </div>
-            <h2 style={{ fontFamily: FONT_DISPLAY, fontSize: 32, fontWeight: 800, color: C.white, margin: 0 }}>
-              The Architectural Difference
-            </h2>
-            <p style={{ fontSize: 14, color: C.textSub, marginTop: 10 }}>
-              Comparing Grandline Institutional Infrastructure vs. Conventional Retail Discount Brokers.
-            </p>
-          </div>
-
-          <div
-            style={{
-              background: "rgba(10, 13, 20, 0.9)",
-              border: `1px solid ${C.borderGlow}`,
-              borderRadius: 12,
-              overflow: "hidden",
-              boxShadow: "0 20px 50px rgba(0, 0, 0, 0.4)",
-            }}
-          >
-            <div style={{ display: "grid", gridTemplateColumns: "1.2fr 1fr 1.3fr", padding: "14px 20px", background: "rgba(255,255,255,0.03)", borderBottom: `1px solid ${C.borderGlow}`, fontFamily: FONT_MONO, fontSize: 11, fontWeight: 700 }}>
-              <span style={{ color: C.textSub }}>CAPABILITY / METRIC</span>
-              <span style={{ color: C.textMuted }}>RETAIL DISCOUNT BROKERS</span>
-              <span style={{ color: C.proBlueLight }}>GRANDLINE CAPITAL (DMA)</span>
-            </div>
-
-            {comparisonRows.map((r, i) => (
-              <div
-                key={i}
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "1.2fr 1fr 1.3fr",
-                  padding: "16px 20px",
-                  borderBottom: i < comparisonRows.length - 1 ? `1px solid rgba(255,255,255,0.05)` : "none",
-                  fontSize: 12.5,
-                  alignItems: "center",
-                }}
-              >
-                <div style={{ fontWeight: 600, color: C.white, fontFamily: FONT_BODY }}>
-                  {r.metric}
-                </div>
-                <div style={{ color: C.textMuted, display: "flex", alignItems: "center", gap: 6 }}>
-                  <CrossIcon size={12} color="#ef4444" />
-                  <span>{r.retail}</span>
-                </div>
-                <div style={{ color: C.proBlueLight, fontWeight: 700, fontFamily: FONT_MONO, display: "flex", alignItems: "center", gap: 6 }}>
-                  <CheckmarkIcon size={13} color="#2ee59d" />
-                  <span>{r.grandline}</span>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>
-
-      {/* ─── 5. SECURITY, ENTERPRISE ARCHITECTURE & COMPLIANCE ─── */}
-      <section style={{ padding: "76px 6%", background: C.bg }}>
-        <div style={{ maxWidth: 1240, margin: "0 auto" }}>
-          <div style={{ textAlign: "center", marginBottom: 46 }}>
-            <div style={{ fontFamily: FONT_MONO, fontSize: 11, fontWeight: 700, color: C.green, letterSpacing: "0.08em", marginBottom: 8 }}>
-              COMPLIANCE &amp; ARCHITECTURE
-            </div>
-            <h2 style={{ fontFamily: FONT_DISPLAY, fontSize: 32, fontWeight: 800, color: C.white, margin: 0 }}>
-              Enterprise Security &amp; Regulatory Discipline
-            </h2>
-          </div>
-
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 18 }}>
-            <div style={{ background: "rgba(12, 14, 22, 0.7)", border: `1px solid ${C.border}`, borderRadius: 10, padding: "22px" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12 }}>
-                <ShieldCheckIcon size={20} color={C.green} />
-                <h4 style={{ margin: 0, fontSize: 15, fontWeight: 700, color: C.white }}>256-Bit Cryptographic Security</h4>
-              </div>
-              <p style={{ margin: 0, fontSize: 12.5, color: C.textSub, lineHeight: 1.6 }}>
-                All order payload routing, API authorization tokens, and WebSocket feeds are encrypted with AES-256 TLS 1.3 cryptographic protocols.
-              </p>
-            </div>
-
-            <div style={{ background: "rgba(12, 14, 22, 0.7)", border: `1px solid ${C.border}`, borderRadius: 10, padding: "22px" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12 }}>
-                <ServerIcon size={20} color={C.proBlueLight} />
-                <h4 style={{ margin: 0, fontSize: 15, fontWeight: 700, color: C.white }}>Exchange Co-Location</h4>
-              </div>
-              <p style={{ margin: 0, fontSize: 12.5, color: C.textSub, lineHeight: 1.6 }}>
-                Tier-IV ultra-low jitter servers situated in direct optical fiber proximity to NSE and BSE matching engines for sub-millisecond fills.
-              </p>
-            </div>
-
-            <div style={{ background: "rgba(12, 14, 22, 0.7)", border: `1px solid ${C.border}`, borderRadius: 10, padding: "22px" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12 }}>
-                <ZapIcon size={20} color="#fbbf24" />
-                <h4 style={{ margin: 0, fontSize: 15, fontWeight: 700, color: C.white }}>Pre-Trade Risk Sentinel</h4>
-              </div>
-              <p style={{ margin: 0, fontSize: 12.5, color: C.textSub, lineHeight: 1.6 }}>
-                Microsecond pre-trade margin calculations, fat-finger size limits, and algorithmic kill-switch circuit breakers protect client capital.
-              </p>
-            </div>
-
-            <div style={{ background: "rgba(12, 14, 22, 0.7)", border: `1px solid ${C.border}`, borderRadius: 10, padding: "22px" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12 }}>
-                <LayersIcon size={20} color={C.accentLight} />
-                <h4 style={{ margin: 0, fontSize: 15, fontWeight: 700, color: C.white }}>SEBI Compliance Framework</h4>
-              </div>
-              <p style={{ margin: 0, fontSize: 12.5, color: C.textSub, lineHeight: 1.6 }}>
-                Full depository segregation, CDSL custody integration, and formal SEBI regulatory registration in process for zero commingling of funds.
-              </p>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* ─── 6. CALL TO ACTION BANNER ─── */}
-      <section style={{ padding: "80px 6%", background: "linear-gradient(180deg, #05070B 0%, #0B1020 100%)", textAlign: "center", borderTop: `1px solid ${C.border}` }}>
-        <div style={{ maxWidth: 760, margin: "0 auto" }}>
-          <h2 style={{ fontFamily: FONT_DISPLAY, fontSize: "clamp(30px, 4vw, 46px)", fontWeight: 800, color: C.white, margin: "0 auto 16px" }}>
-            Ready to Trade with Institutional Precision?
-          </h2>
-          <p style={{ fontSize: 15.5, color: C.textSub, maxWidth: 580, margin: "0 auto 34px", lineHeight: 1.65 }}>
-            Join systematic traders, family offices, and active quantitative investors executing on Grandline Capital infrastructure.
-          </p>
-          <button
-            onClick={onOpenExplore}
-            style={{
-              background: `linear-gradient(135deg, ${C.proBlueMid}, #1D4ED8)`,
-              color: C.white,
-              border: "none",
-              padding: "15px 38px",
-              borderRadius: 8,
-              fontSize: 15,
-              fontWeight: 800,
-              cursor: "pointer",
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 10,
-              fontFamily: FONT_MONO,
-              boxShadow: "0 10px 36px rgba(37, 99, 235, 0.45)",
-            }}
-          >
-            <span>Let&apos;s Get Started</span>
-            <ArrowRightIcon size={16} color="#FFFFFF" />
-          </button>
-        </div>
-      </section>
-
-      {/* ─── 7. COMPREHENSIVE FINANCIAL FOOTER ─── */}
-      <footer style={{ background: "#040508", borderTop: `1px solid ${C.border}`, padding: "64px 6% 40px", fontSize: 12, color: C.textMuted }}>
-        <div style={{ maxWidth: 1240, margin: "0 auto" }}>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 36, marginBottom: 48 }}>
-            <div>
-              <div style={{ color: C.white, fontFamily: FONT_DISPLAY, fontWeight: 800, fontSize: 16, letterSpacing: "0.04em", marginBottom: 12 }}>
-                GRANDLINE<span style={{ color: C.proBlueLight, marginLeft: 4 }}>CAPITAL</span>
-              </div>
-              <p style={{ fontSize: 12, color: C.textSub, lineHeight: 1.6, margin: "0 0 16px" }}>
-                Institutional brokerage, algorithmic routing, and quantitative market depth infrastructure.
-              </p>
-              <div style={{ fontSize: 10.5, fontFamily: FONT_MONO, color: C.green }}>
-                SEBI REGISTRATION IN PROCESS
-              </div>
-            </div>
-
-            <div>
-              <div style={{ fontFamily: FONT_MONO, fontWeight: 700, fontSize: 11, color: C.white, marginBottom: 14 }}>
-                PLATFORM &amp; SUITE
-              </div>
-              <div style={{ display: "flex", flexDirection: "column", gap: 8, color: C.textSub }}>
-                <span onClick={onOpenExplore} style={{ cursor: "pointer" }}>Stocks &amp; Explore Hub</span>
-                <span onClick={onOpenTerminal} style={{ cursor: "pointer" }}>Market Depth &amp; L2 DMA Terminal</span>
-                <span onClick={onOpenTerminal} style={{ cursor: "pointer" }}>OrderBlock &amp; Liquidity X-Ray</span>
-                <span onClick={onOpenTerminal} style={{ cursor: "pointer" }}>Maestro 6-Agent Grid</span>
-                <span onClick={onOpenExplore} style={{ cursor: "pointer" }}>Primary Market IPO Desk</span>
-              </div>
-            </div>
-
-            <div>
-              <div style={{ fontFamily: FONT_MONO, fontWeight: 700, fontSize: 11, color: C.white, marginBottom: 14 }}>
-                PRODUCTS
-              </div>
-              <div style={{ display: "flex", flexDirection: "column", gap: 8, color: C.textSub }}>
-                <span>Indian Equities (NSE · BSE)</span>
-                <span>US Equities (NYSE · NASDAQ)</span>
-                <span>Direct Mutual Funds &amp; SIPs</span>
-                <span>Sovereign Gold Bonds &amp; G-Secs</span>
-                <span>Equity &amp; Index Derivatives</span>
-              </div>
-            </div>
-
-            <div>
-              <div style={{ fontFamily: FONT_MONO, fontWeight: 700, fontSize: 11, color: C.white, marginBottom: 14 }}>
-                LEGAL &amp; COMPLIANCE
-              </div>
-              <div style={{ display: "flex", flexDirection: "column", gap: 8, color: C.textSub }}>
-                <span>Terms of Brokerage &amp; Execution</span>
-                <span>Client Privacy &amp; Data Security</span>
-                <span>Risk Management Policy (RMS)</span>
-                <span>Depository &amp; CDSL Guidelines</span>
-                <span>Investor Grievance Redressal</span>
-              </div>
-            </div>
-          </div>
-
-          {/* Mandatory Regulatory Risk Warning */}
-          <div style={{ background: "rgba(255,255,255,0.02)", border: `1px solid ${C.borderGlow}`, borderRadius: 8, padding: "16px 20px", marginBottom: 28, lineHeight: 1.6, fontSize: 11 }}>
-            <strong style={{ color: C.amber, display: "block", marginBottom: 4 }}>
-              REGULATORY RISK DISCLOSURE ON DERIVATIVES TRADING (SEBI / REGULATION):
-            </strong>
-            <span>
-              9 out of 10 individual traders in equity Futures and Options Segment incurred net losses according to a SEBI study. On average, loss-makers registered net trading losses close to ₹50,000. Over and above net trading losses incurred, loss-makers expended an additional 28% of net trading losses as transaction costs. Those making net trading profits incurred between 15% to 50% of such profits as transaction costs. Securities market investments are subject to market risk. Please read all related offer documents carefully before investing.
-            </span>
-          </div>
-
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12, paddingTop: 18, borderTop: `1px solid rgba(255,255,255,0.06)`, fontSize: 11 }}>
-            <div>
-              © 2026 Grandline Capital Inc. All rights reserved. SEBI Registration in Process.
-            </div>
-            <div style={{ fontFamily: FONT_MONO }}>
-              SYSTEM STATUS: <span style={{ color: C.green }}>OPERATIONAL (99.99%)</span>
-            </div>
-          </div>
-        </div>
-      </footer>
     </div>
   );
 }
@@ -2516,10 +2187,22 @@ export default function App() {
   const [isLoggedIn, setIsLoggedIn] = useState(true);
   const [userTier, setUserTier] = useState<UserTier>("premium");
   const [hubTab, setHubTab] = useState<HubTab>("Explore");
+  const [proWorkspace, setProWorkspace] = useState<ProWorkspaceTarget>("L2_DESK");
   const [watchlist, setWatchlist] = useState(defaultWatchlist);
   const [selectedSym, setSelectedSym] = useState("RELIANCE.NS");
 
-  const prices = useLivePrices(watchlist);
+  const {
+    prices,
+    fxInfo,
+    feedHealth,
+    marketSessions,
+    connectionState,
+    lastSyncAtMs,
+    lastHeartbeatAtMs,
+    reconnectAttempts,
+    lastError,
+    provider: feedProvider,
+  } = useSharedMarketFeed(watchlist);
   const news = useLiveNews();
 
   const [positions, setPositions] = useState<Position[]>([
@@ -2535,27 +2218,91 @@ export default function App() {
     { id: "ORD-9018", sym: "RELIANCE.NS", side: "BUY", qty: 25, price: 1310, type: "CNC", time: "09:42:01", status: "FILLED" },
   ]);
 
-  function handleExecuteOrder(order: ExecuteOrderPayload) {
-    const total = order.qty * order.price;
+  function handleExecuteOrder(order: ExecuteOrderPayload): ExecuteOrderResult {
+    const qty = Number(order.qty);
+    const price = Number(order.price);
+    if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(price) || price <= 0) {
+      return { ok: false, message: "PAPER ORDER REJECTED: Quantity and execution price must be positive numbers." };
+    }
+
+    const assetMeta = watchlist.find((w) => w.sym === order.sym);
+    const isUS = isUsEquitySymbol(order.sym, order.assetType, assetMeta?.cat);
+    const nativeTotal = +(qty * price).toFixed(2);
+
+    let fxRateUsed: number | undefined;
+    let fxSource: string | undefined;
+    let inrTotal = nativeTotal;
+
+    if (isUS) {
+      if (!isFxUsable(fxInfo) || fxInfo.rate === null) {
+        return {
+          ok: false,
+          message: `PAPER ORDER REJECTED: Live USD/INR FX rate is unavailable or stale (${fxInfo.source}). Cannot execute simulated US order without a live FX rate.`,
+        };
+      }
+      fxRateUsed = fxInfo.rate;
+      fxSource = `${fxInfo.source} @ ${fxInfo.updatedAt}`;
+      inrTotal = +(nativeTotal * fxRateUsed).toFixed(2);
+    }
+
     if (order.side === "BUY") {
-      setCashBalance((prev) => prev - total);
+      if (inrTotal > cashBalance) {
+        const reqLabel = isUS
+          ? `₹${inrTotal.toLocaleString("en-IN", { maximumFractionDigits: 2 })} ($${nativeTotal.toLocaleString("en-US", { maximumFractionDigits: 2 })} @ ₹${fxRateUsed!.toFixed(2)}/USD)`
+          : `₹${inrTotal.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+        return {
+          ok: false,
+          message: `PAPER ORDER REJECTED: Insufficient INR wallet margin. Required ${reqLabel}, Available ₹${cashBalance.toLocaleString("en-IN", { maximumFractionDigits: 2 })}.`,
+        };
+      }
+      setCashBalance((prev) => +(prev - inrTotal).toFixed(2));
       setPositions((prev) => {
         const ex = prev.find((p) => p.sym === order.sym);
         if (ex) {
-          const nQty = ex.qty + order.qty;
-          const nAvg = (ex.qty * ex.avg + total) / nQty;
-          return prev.map((p) => (p.sym === order.sym ? { ...p, qty: nQty, avg: +nAvg.toFixed(2) } : p));
+          const nQty = ex.qty + qty;
+          // Store average cost in instrument native currency (USD for US equities, INR for Indian) to prevent double conversion
+          const nAvg = (ex.qty * ex.avg + nativeTotal) / nQty;
+          return prev.map((p) => (p.sym === order.sym ? { ...p, qty: nQty, avg: +nAvg.toFixed(2), ltp: price } : p));
         }
-        return [...prev, { sym: order.sym, qty: order.qty, avg: order.price, ltp: order.price, assetType: order.assetType || "STOCK" }];
+        return [...prev, { sym: order.sym, qty, avg: price, ltp: price, assetType: order.assetType || "STOCK" }];
       });
     } else {
-      setCashBalance((prev) => prev + total);
-      setPositions((prev) => prev.map((p) => (p.sym === order.sym ? { ...p, qty: Math.max(0, p.qty - order.qty) } : p)).filter((p) => p.qty > 0));
+      const isSpotStock = (order.assetType || "STOCK") === "STOCK" && !order.type.includes("FO") && !order.type.includes("OPT") && !order.type.includes("FUT") && !order.type.includes("NRML") && !order.type.includes("MIS");
+      const existing = positions.find((p) => p.sym === order.sym);
+      if (isSpotStock && (!existing || existing.qty < qty)) {
+        return {
+          ok: false,
+          message: `PAPER ORDER REJECTED: Insufficient ${order.sym} holdings (${existing?.qty || 0} held) to simulate spot sell of ${qty}.`,
+        };
+      }
+      setCashBalance((prev) => +(prev + inrTotal).toFixed(2));
+      setPositions((prev) => prev.map((p) => (p.sym === order.sym ? { ...p, qty: Math.max(0, p.qty - qty) } : p)).filter((p) => p.qty > 0));
     }
+
     setOrders((prev) => [
-      { id: `ORD-${Math.floor(Math.random() * 9000 + 1000)}`, sym: order.sym, side: order.side, qty: order.qty, price: order.price, type: order.type, time: new Date().toLocaleTimeString("en-IN", { hour12: false }), status: "FILLED" },
+      {
+        id: `ORD-${Date.now().toString().slice(-4)}`,
+        sym: order.sym,
+        side: order.side,
+        qty,
+        price,
+        type: order.type,
+        time: new Date().toLocaleTimeString("en-IN", { hour12: false }),
+        status: "FILLED (PAPER)",
+        currency: isUS ? "USD" : "INR",
+        inrValue: inrTotal,
+        fxRateUsed,
+        fxSource,
+      },
       ...prev,
     ]);
+
+    const curPrefix = isUS ? "$" : "₹";
+    const summaryMsg = isUS
+      ? `PAPER FILLED [${order.type}]: ${order.side} ${qty} ${order.sym} @ ${curPrefix}${price.toFixed(2)} = $${nativeTotal.toLocaleString("en-US", { maximumFractionDigits: 2 })} (₹${inrTotal.toLocaleString("en-IN", { maximumFractionDigits: 2 })} @ ₹${fxRateUsed!.toFixed(2)}/USD)`
+      : `PAPER FILLED [${order.type}]: ${order.side} ${qty} ${order.sym} @ ₹${price.toFixed(2)} = ₹${inrTotal.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+
+    return { ok: true, message: summaryMsg };
   }
 
   function handleOpenStockInTerminal(sym: string, name: string, cat: string) {
@@ -2563,6 +2310,17 @@ export default function App() {
       setWatchlist((prev) => [{ sym, name, cat, base: 1000, cap: "Large Cap", low52: 850, high52: 1500, vol: "1,24,00,000", pe: 24.5, roe: 21.0, rsi: 56.0, delivery: 64, group: "Core India" }, ...prev]);
     }
     setSelectedSym(sym);
+    setPage("Hub");
+    setHubTab("Terminal");
+  }
+
+  function handleOpenProWorkspace(ws: ProWorkspaceTarget) {
+    if (!isLoggedIn) {
+      setPage("Login");
+      return;
+    }
+    setUserTier("premium");
+    setProWorkspace(ws);
     setPage("Hub");
     setHubTab("Terminal");
   }
@@ -2587,16 +2345,32 @@ export default function App() {
             setUserTier("premium");
           }
         }}
+        onOpenProWorkspace={handleOpenProWorkspace}
         onLogout={() => {
           setIsLoggedIn(false);
           setPage("Home");
         }}
       />
       <div style={{ paddingTop: 60 }}>
-        <LiveMarketBar prices={prices} />
+        <LiveMarketBar
+          prices={prices}
+          feedHealth={feedHealth}
+          marketSessions={marketSessions}
+          connectionState={connectionState}
+          lastSyncAtMs={lastSyncAtMs}
+          lastHeartbeatAtMs={lastHeartbeatAtMs}
+          reconnectAttempts={reconnectAttempts}
+          lastError={lastError}
+          provider={feedProvider}
+        />
         {page === "Home" && (
-          <HomePage
+          <InstitutionalHome
             isLoggedIn={isLoggedIn}
+            prices={prices}
+            news={news}
+            fxInfo={fxInfo}
+            feedHealth={feedHealth}
+            marketSessions={marketSessions}
             onOpenExplore={() => {
               if (!isLoggedIn) {
                 setPage("Login");
@@ -2605,15 +2379,45 @@ export default function App() {
                 setHubTab("Explore");
               }
             }}
-            onOpenTerminal={() => {
+            onOpenTerminal={(sym?: string) => {
+              if (sym) setSelectedSym(sym);
               if (!isLoggedIn) {
                 setPage("Login");
               } else {
                 setUserTier("premium");
+                setProWorkspace("L2_DESK");
                 setPage("Hub");
                 setHubTab("Terminal");
               }
             }}
+            onOpenStandardTerminal={() => {
+              if (!isLoggedIn) {
+                setPage("Login");
+              } else {
+                setUserTier("standard");
+                setPage("Hub");
+                setHubTab("Terminal");
+              }
+            }}
+            onOpenProWorkspace={handleOpenProWorkspace}
+            onOpenPortfolio={() => {
+              if (!isLoggedIn) {
+                setPage("Login");
+              } else {
+                setPage("Hub");
+                setHubTab("PortfolioDetail");
+              }
+            }}
+            onOpenMutualFunds={() => setPage("MutualFund")}
+            onOpenFnO={() => {
+              if (!isLoggedIn) {
+                setPage("Login");
+              } else {
+                setPage("Hub");
+                setHubTab("F&O");
+              }
+            }}
+            onOpenAIAdvisor={() => setPage("AI Advisor")}
           />
         )}
         {page === "Login" && (
@@ -2637,6 +2441,7 @@ export default function App() {
               cashBalance={cashBalance}
               ordersCount={orders.length}
               userTier={userTier}
+              fxInfo={fxInfo}
               onSelectSymbol={handleOpenStockInTerminal}
             />
             {hubTab === "Terminal" ? (
@@ -2647,8 +2452,19 @@ export default function App() {
                   setWatchlist={setWatchlist}
                   orders={orders}
                   news={news}
+                  cashBalance={cashBalance}
+                  fxInfo={fxInfo}
+                  feedHealth={feedHealth}
+                  marketSessions={marketSessions}
+                  connectionState={connectionState}
+                  lastSyncAtMs={lastSyncAtMs}
+                  lastHeartbeatAtMs={lastHeartbeatAtMs}
+                  reconnectAttempts={reconnectAttempts}
+                  lastError={lastError}
                   selectedSym={selectedSym}
                   setSelectedSym={setSelectedSym}
+                  activeWorkspace={proWorkspace}
+                  onChangeWorkspace={setProWorkspace}
                   onExecuteOrder={handleExecuteOrder}
                   onDowngrade={() => setUserTier("standard")}
                 />
@@ -2658,6 +2474,8 @@ export default function App() {
                   watchlist={watchlist}
                   setWatchlist={setWatchlist}
                   positions={positions}
+                  cashBalance={cashBalance}
+                  fxInfo={fxInfo}
                   selectedSym={selectedSym}
                   setSelectedSym={setSelectedSym}
                   onExecuteOrder={handleExecuteOrder}
@@ -2673,6 +2491,7 @@ export default function App() {
                 setWatchlist={setWatchlist}
                 cashBalance={cashBalance}
                 userTier={userTier}
+                fxInfo={fxInfo}
                 activeHubTab={hubTab}
                 setActiveHubTab={setHubTab}
                 onOpenStockInTerminal={handleOpenStockInTerminal}

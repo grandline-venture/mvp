@@ -394,12 +394,11 @@ function CandlestickHUDModal({
 // ─────────────────────────────────────────────────────────────────────────────
 export function OrderBlockAndLiquidityView({
   prices,
-  selectedSym,
   setSelectedSym,
   onExecuteOrder,
 }: {
   prices: any[];
-  selectedSym: string;
+  selectedSym?: string;
   setSelectedSym: (s: string) => void;
   onExecuteOrder: (order: ExecuteOrderPayload) => void;
   onSwitchWorkspace?: (ws: string) => void;
@@ -650,7 +649,6 @@ export function OrderBlockAndLiquidityView({
       const midY = (sr.height - 28) / 2 + 28;
       const isBull = mouseY < midY;
       const list = isBull ? bulls.slice(0, 15) : bears.slice(0, 15);
-      const sign = isBull ? -1 : 1;
       const count = Math.max(1, list.length);
 
       let closestSym: string | null = null;

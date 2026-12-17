@@ -1,5 +1,15 @@
 "use client";
 import React, { useState, useEffect, useRef, useMemo } from "react";
+import {
+  formatSourceStatusLabel,
+  getMarketSessionInfo,
+  inferMarketRegion,
+  type DataFeedStatus,
+  type MarketSessionInfo,
+} from "@/lib/marketHours";
+
+export { formatSourceStatusLabel };
+export type { DataFeedStatus, MarketSessionInfo };
 
 export type UserTier = "standard" | "premium";
 export type ChartType = "candles" | "heikin-ashi" | "bars" | "area" | "line";
@@ -57,16 +67,51 @@ export interface OrderRecord {
   type: string;
   time: string;
   status: string;
+  currency?: "INR" | "USD";
+  inrValue?: number;
+  fxRateUsed?: number;
+  fxSource?: string;
 }
+
+export interface ExecuteOrderResult {
+  ok: boolean;
+  message: string;
+}
+
+export function isUsEquitySymbol(sym: string, assetType?: string, cat?: string): boolean {
+  if (cat === "US_EQUITY") return true;
+  if (assetType === "MF" || assetType === "IPO") return false;
+  const s = (sym || "").trim().toUpperCase();
+  if (!s || s.includes(".NS") || s.includes(".BO") || s.includes(" ")) return false;
+  if (["NIFTY", "SENSEX", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "GOLD", "CRUDE OIL", "USD/INR"].some((k) => s.startsWith(k))) {
+    return false;
+  }
+  return /^[A-Z.-]{1,6}$/.test(s);
+}
+
+export type NewsCategory =
+  | "India Markets"
+  | "US Markets"
+  | "Corporate Announcements"
+  | "Earnings"
+  | "IPO"
+  | "Mergers & Acquisitions"
+  | "Economy and Macroeconomics"
+  | "Global Markets";
 
 export interface NewsItem {
   id: string;
   title: string;
   publisher: string;
+  sourceFeed?: string;
   link: string;
   time: string;
-  region: "INDIA" | "US";
+  publishedAtIso?: string;
+  publishedAtMs?: number;
+  region: "INDIA" | "US" | "GLOBAL";
+  category?: NewsCategory;
   tag: string;
+  ticker?: string;
 }
 
 export interface WalletTx {
@@ -160,20 +205,20 @@ export const FONT_BODY = "'Inter', -apple-system, BlinkMacSystemFont, sans-serif
 export const FONT_MONO = "'JetBrains Mono', 'Fira Code', 'Consolas', monospace";
 
 export const defaultWatchlist = [
-  { sym: "NIFTY 50", name: "NIFTY 50 Index", cat: "INDEX", base: 22706.65, cap: "Large Cap", low52: 21281.45, high52: 26277.35, vol: "28,45,12,900", pe: 22.4, roe: 15.8, rsi: 54.2, delivery: 64, group: "Core India" },
-  { sym: "SENSEX", name: "BSE SENSEX", cat: "INDEX", base: 73303.12, cap: "Large Cap", low52: 70234.40, high52: 85978.25, vol: "14,12,80,400", pe: 23.1, roe: 16.1, rsi: 53.8, delivery: 61, group: "Core India" },
-  { sym: "RELIANCE.NS", name: "Reliance Industries", cat: "EQUITY", base: 1390.70, cap: "Large Cap", low52: 1210.00, high52: 1608.80, vol: "1,47,63,321", pe: 25.4, roe: 9.8, rsi: 61.4, delivery: 68, group: "Core India" },
-  { sym: "HDFCBANK.NS", name: "HDFC Bank Ltd", cat: "EQUITY", base: 1646.25, cap: "Large Cap", low52: 1363.55, high52: 1794.00, vol: "2,12,29,850", pe: 18.6, roe: 17.2, rsi: 58.9, delivery: 72, group: "Core India" },
-  { sym: "TCS.NS", name: "Tata Consultancy", cat: "EQUITY", base: 3816.20, cap: "Large Cap", low52: 3591.50, high52: 4440.00, vol: "54,74,207", pe: 28.9, roe: 51.4, rsi: 49.2, delivery: 66, group: "Core India" },
-  { sym: "HAL.NS", name: "Hindustan Aeronautics", cat: "EQUITY", base: 4300.00, cap: "Large Cap", low52: 3045.00, high52: 5674.75, vol: "89,14,510", pe: 34.2, roe: 28.9, rsi: 66.8, delivery: 59, group: "Defence & PSU" },
-  { sym: "BEL.NS", name: "Bharat Electronics", cat: "EQUITY", base: 292.40, cap: "Large Cap", low52: 179.10, high52: 340.50, vol: "3,42,10,900", pe: 41.5, roe: 26.4, rsi: 64.1, delivery: 62, group: "Defence & PSU" },
-  { sym: "INFY.NS", name: "Infosys Ltd", cat: "EQUITY", base: 1551.60, cap: "Large Cap", low52: 1358.35, high52: 1952.50, vol: "1,19,51,500", pe: 24.8, roe: 31.8, rsi: 44.6, delivery: 71, group: "Core India" },
-  { sym: "ZOMATO.NS", name: "Zomato Ltd", cat: "EQUITY", base: 264.40, cap: "Mid Cap", low52: 146.30, high52: 304.70, vol: "4,82,19,400", pe: 112.0, roe: 8.4, rsi: 68.5, delivery: 48, group: "Core India" },
-  { sym: "SBIN.NS", name: "State Bank of India", cat: "EQUITY", base: 832.10, cap: "Large Cap", low52: 600.65, high52: 912.00, vol: "1,94,10,220", pe: 10.8, roe: 18.9, rsi: 57.3, delivery: 55, group: "Defence & PSU" },
-  { sym: "AAPL", name: "Apple Inc.", cat: "US_EQUITY", base: 233.02, cap: "Large Cap", low52: 164.08, high52: 260.10, vol: "4,12,88,100", pe: 31.2, roe: 147.0, rsi: 59.4, delivery: 74, group: "US Tech & AI" },
-  { sym: "NVDA", name: "NVIDIA Corp.", cat: "US_EQUITY", base: 138.84, cap: "Large Cap", low52: 75.60, high52: 149.76, vol: "6,84,12,000", pe: 48.6, roe: 115.2, rsi: 71.2, delivery: 69, group: "US Tech & AI" },
-  { sym: "MSFT", name: "Microsoft Corp.", cat: "US_EQUITY", base: 428.70, cap: "Large Cap", low52: 385.58, high52: 468.35, vol: "1,92,44,110", pe: 34.8, roe: 36.4, rsi: 52.1, delivery: 77, group: "US Tech & AI" },
-  { sym: "TSLA", name: "Tesla Inc.", cat: "US_EQUITY", base: 258.03, cap: "Large Cap", low52: 138.80, high52: 299.29, vol: "5,19,02,300", pe: 62.4, roe: 21.3, rsi: 63.7, delivery: 52, group: "US Tech & AI" },
+  { sym: "NIFTY 50", name: "NIFTY 50 Index", cat: "INDEX", group: "Core India" },
+  { sym: "SENSEX", name: "BSE SENSEX", cat: "INDEX", group: "Core India" },
+  { sym: "RELIANCE.NS", name: "Reliance Industries", cat: "EQUITY", group: "Core India" },
+  { sym: "HDFCBANK.NS", name: "HDFC Bank Ltd", cat: "EQUITY", group: "Core India" },
+  { sym: "TCS.NS", name: "Tata Consultancy", cat: "EQUITY", group: "Core India" },
+  { sym: "HAL.NS", name: "Hindustan Aeronautics", cat: "EQUITY", group: "Defence & PSU" },
+  { sym: "BEL.NS", name: "Bharat Electronics", cat: "EQUITY", group: "Defence & PSU" },
+  { sym: "INFY.NS", name: "Infosys Ltd", cat: "EQUITY", group: "Core India" },
+  { sym: "ZOMATO.NS", name: "Zomato Ltd", cat: "EQUITY", group: "Core India" },
+  { sym: "SBIN.NS", name: "State Bank of India", cat: "EQUITY", group: "Defence & PSU" },
+  { sym: "AAPL", name: "Apple Inc.", cat: "US_EQUITY", group: "US Tech & AI" },
+  { sym: "NVDA", name: "NVIDIA Corp.", cat: "US_EQUITY", group: "US Tech & AI" },
+  { sym: "MSFT", name: "Microsoft Corp.", cat: "US_EQUITY", group: "US Tech & AI" },
+  { sym: "TSLA", name: "Tesla Inc.", cat: "US_EQUITY", group: "US Tech & AI" },
 ];
 
 export const IPO_PIPELINE_DATA: IPOItem[] = [
@@ -196,63 +241,433 @@ export const MUTUAL_FUNDS_DATA = [
   { id: "mf-6", name: "SBI ELSS Tax Saver Fund Direct Plan - Growth", amc: "SBI Mutual Fund", category: "ELSS Tax Saver", risk: "High", rating: 5, nav: 438.20, aumCr: 27650, expenseDirect: 0.92, expenseRegular: 1.68, minSip: 500, cagr1Y: 33.1, cagr3Y: 25.4, cagr5Y: 26.9 },
 ];
 
-export const INITIAL_NEWS: NewsItem[] = [
-  { id: "in-1", title: "NSE NIFTY 50 institutional desk sees strong DII inflows across private banking and defence heavies", publisher: "Grandline India Wire", link: "#", time: "2m ago", region: "INDIA", tag: "NSE / FLOWS" },
-  { id: "us-1", title: "US Treasury 10Y yields stabilize ahead of Federal Reserve liquidity commentary; semiconductor complex leads NASDAQ volume", publisher: "Grandline US Desk", link: "#", time: "5m ago", region: "US", tag: "NYSE / MACRO" },
-  { id: "in-2", title: "RBI maintains systemic liquidity stance; INR spot volatility remains compressed near institutional support bands", publisher: "Mumbai FX Desk", link: "#", time: "9m ago", region: "INDIA", tag: "RBI / FX" },
-  { id: "us-2", title: "Mega-cap AI infrastructure capex guidance drives institutional call-option block prints on NVDA and MSFT", publisher: "Wall Street Derivatives", link: "#", time: "14m ago", region: "US", tag: "NASDAQ / OPTIONS" },
-  { id: "in-3", title: "HAL & Bharat Electronics record elevated delivery percentages on NSE cash tape amid defence order book expansion", publisher: "Equities Research India", link: "#", time: "19m ago", region: "INDIA", tag: "BSE / EQUITIES" },
-  { id: "us-3", title: "S&P 500 dark-pool block volume registers +14% above 30-day moving average into afternoon New York session", publisher: "US Institutional Tape", link: "#", time: "24m ago", region: "US", tag: "S&P 500 / DMA" },
-];
+// Initial news array stays empty until genuine RSS/EDGAR/API news articles arrive (never simulated fallback)
+const QUOTE_CACHE_STORAGE_KEY = "grandline_quote_cache_v1";
+const QUOTE_CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
-export function useLivePrices(watchlist: any[]) {
-  const [prices, setPrices] = useState(() =>
-    watchlist.map((w, i) => ({
-      ...w,
-      price: w.base || 1000,
-      change: i % 3 === 0 ? -12.4 : 24.6,
-      pct: i % 3 === 0 ? -0.68 : 2.14,
-    }))
-  );
+export interface FxRateInfo {
+  rate: number | null;
+  status: DataFeedStatus;
+  isLive: boolean;
+  isStale: boolean;
+  source: string;
+  updatedAt: string;
+  fetchedAtMs: number | null;
+  marketTimeMs: number | null;
+}
+
+export const FX_STALE_THRESHOLD_MS = 90_000;
+
+export function isFxUsable(fx: FxRateInfo): boolean {
+  if (fx.rate === null || fx.rate <= 0 || fx.isStale || fx.fetchedAtMs === null) {
+    return false;
+  }
+  if (fx.status !== "LIVE" && fx.status !== "DELAYED" && fx.status !== "LAST_TRADED") {
+    return false;
+  }
+  return Date.now() - fx.fetchedAtMs <= FX_STALE_THRESHOLD_MS;
+}
+
+export interface SharedQuoteEntry {
+  sym: string;
+  name?: string;
+  cat?: string;
+  cap?: string;
+  low52?: number;
+  high52?: number;
+  vol?: string;
+  pe?: number;
+  roe?: number;
+  rsi?: number;
+  delivery?: number;
+  group?: string;
+  price: number | null;
+  previousClose: number | null;
+  change: number | null;
+  pct: number | null;
+  instrument?: string;
+  volume?: string;
+  volumeNumber?: number | null;
+  exchange?: string;
+  currency?: string;
+  marketTimeMs: number | null;
+  region: "IN" | "US" | "FX";
+  marketSession: string;
+  dataStatus: DataFeedStatus;
+  provider: string;
+  calculationMethod?: string;
+  isRealQuote: boolean;
+  fetchedAtMs: number | null;
+}
+
+export interface BrokerCredentialReadinessClient {
+  angelOne: {
+    apiKeyConfigured: boolean;
+    clientCodeConfigured: boolean;
+    mpinConfigured: boolean;
+    totpConfigured: boolean;
+    sessionJwtActive: boolean;
+  };
+  upstox: {
+    accessTokenConfigured: boolean;
+  };
+}
+
+export interface BrokerFeedHealthClient {
+  provider: "angel_one" | "upstox" | "none";
+  credentialStatus?: "CONFIGURED" | "PARTIAL" | "MISSING";
+  credentials?: BrokerCredentialReadinessClient;
+  state: string;
+  authenticated: boolean;
+  wsSupported: boolean;
+  wsConnected: boolean;
+  wsStatusLabel?: string;
+  reason: string;
+  lastHeartbeatAt?: number | null;
+  lastTickAt?: number | null;
+  reconnectAttempts?: number;
+  subscribedCount?: number;
+}
+
+export interface SharedMarketFeedState {
+  prices: SharedQuoteEntry[];
+  fxInfo: FxRateInfo;
+  feedHealth: BrokerFeedHealthClient;
+  marketSessions: {
+    IN: MarketSessionInfo;
+    US: MarketSessionInfo;
+    FX: MarketSessionInfo;
+  };
+  connectionState: "CONNECTING" | "SSE_SNAPSHOT" | "HTTP_POLL" | "DISCONNECTED";
+  lastSyncAtMs: number | null;
+  lastHeartbeatAtMs: number | null;
+  reconnectAttempts: number;
+  lastError: string | null;
+  provider: string;
+}
+
+export const QUOTE_STALE_THRESHOLD_MS = 65_000;
+
+export function useSharedMarketFeed(watchlist: any[]): SharedMarketFeedState {
+  const [rawQuotes, setRawQuotes] = useState<Record<string, any>>({});
+  const [usingCachedQuotes, setUsingCachedQuotes] = useState<boolean>(false);
+  const [fxInfo, setFxInfo] = useState<FxRateInfo>({
+    rate: null,
+    status: "UNAVAILABLE",
+    isLive: false,
+    isStale: true,
+    source: "Awaiting Live FX",
+    updatedAt: "Pending",
+    fetchedAtMs: null,
+    marketTimeMs: null,
+  });
+  const [feedHealth, setFeedHealth] = useState<BrokerFeedHealthClient>({
+    provider: "none",
+    credentialStatus: "MISSING",
+    state: "AUTH_REQUIRED",
+    authenticated: false,
+    wsSupported: false,
+    wsConnected: false,
+    wsStatusLabel: "UNAVAILABLE (AUTH REQUIRED)",
+    reason: "Checking server-side broker configuration...",
+    lastHeartbeatAt: null,
+    lastTickAt: null,
+    reconnectAttempts: 0,
+    subscribedCount: 0,
+  });
+  const [marketSessions, setMarketSessions] = useState<{
+    IN: MarketSessionInfo;
+    US: MarketSessionInfo;
+    FX: MarketSessionInfo;
+  }>(() => ({
+    IN: getMarketSessionInfo("IN"),
+    US: getMarketSessionInfo("US"),
+    FX: getMarketSessionInfo("FX"),
+  }));
+  const [connectionState, setConnectionState] = useState<
+    "CONNECTING" | "SSE_SNAPSHOT" | "HTTP_POLL" | "DISCONNECTED"
+  >("CONNECTING");
+  const [lastSyncAtMs, setLastSyncAtMs] = useState<number | null>(null);
+  const [lastHeartbeatAtMs, setLastHeartbeatAtMs] = useState<number | null>(null);
+  const [reconnectAttempts, setReconnectAttempts] = useState<number>(0);
+  const [lastError, setLastError] = useState<string | null>(null);
+  const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
+
+  const symbolsKey = useMemo(() => {
+    const unique = Array.from(new Set([...watchlist.map((w) => w.sym), "USD/INR"]));
+    return unique.join(",");
+  }, [watchlist]);
 
   useEffect(() => {
-    let cancelled = false;
-    async function fetchRealPrices() {
-      if (watchlist.length === 0) return;
-      const symbolsParam = watchlist.map((w) => w.sym).join(",");
+    const id = setInterval(() => {
+      setNowTickMs(Date.now());
+    }, 15_000);
+    return () => clearInterval(id);
+  }, []);
+
+  // Hydrate previously fetched genuine quotes immediately after mount marked STALE / LAST_TRADED
+  // so initial render avoids showing blank N/A while awaiting live SSE snapshot.
+  useEffect(() => {
+    const id = setTimeout(() => {
       try {
-        const res = await fetch(`/api/market?symbols=${encodeURIComponent(symbolsParam)}`, { cache: "no-store" });
-        if (!res.ok) return;
-        const data = await res.json();
-        if (data?.success && data?.quotes && !cancelled) {
-          setPrices(
-            watchlist.map((w, idx) => {
-              const live = data.quotes[w.sym];
-              const fallbackPct = idx % 3 === 0 ? -0.68 : 2.14;
-              return {
-                ...w,
-                price: live?.price ?? w.base ?? 1000,
-                change: live?.change ?? +(((w.base || 1000) * fallbackPct) / 100).toFixed(2),
-                pct: live?.pct ?? fallbackPct,
-              };
-            })
+        const raw = window.localStorage.getItem(QUOTE_CACHE_STORAGE_KEY);
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed.savedAtMs !== "number") return;
+        if (Date.now() - parsed.savedAtMs > QUOTE_CACHE_MAX_AGE_MS) return;
+        if (parsed.quotes && typeof parsed.quotes === "object") {
+          setRawQuotes((prev) => (Object.keys(prev).length === 0 ? parsed.quotes : prev));
+          setUsingCachedQuotes(true);
+        }
+        if (parsed.fxInfo && parsed.fxInfo.rate) {
+          setFxInfo((prev) =>
+            prev.rate === null
+              ? {
+                  ...parsed.fxInfo,
+                  isLive: false,
+                  isStale: true,
+                  status: getMarketSessionInfo("FX").isTradingOpen ? "STALE" : "LAST_TRADED",
+                  source: "Cached FX Reference",
+                }
+              : prev
           );
         }
       } catch {}
-    }
-    fetchRealPrices();
-    const id = setInterval(fetchRealPrices, 10000);
+    }, 0);
+    return () => clearTimeout(id);
+  }, []);
+
+  useEffect(() => {
+    if (!symbolsKey) return;
+    let cancelled = false;
+    let eventSource: EventSource | null = null;
+    let fallbackPollTimer: ReturnType<typeof setTimeout> | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let backoffMs = 2000;
+
+    const applyPayload = (data: any, mode: "SSE_SNAPSHOT" | "HTTP_POLL") => {
+      if (cancelled || !data) return;
+      const nowMs = Date.now();
+      setNowTickMs(nowMs);
+      setLastSyncAtMs(nowMs);
+      setLastHeartbeatAtMs(nowMs);
+      setConnectionState(mode);
+      setLastError(null);
+      setUsingCachedQuotes(false);
+
+      if (data.feedHealth) setFeedHealth(data.feedHealth);
+      if (data.marketSessions) setMarketSessions(data.marketSessions);
+      if (data.quotes && typeof data.quotes === "object") {
+        let nextFx: FxRateInfo | null = null;
+        const fxQuote = data.quotes["USD/INR"];
+        if (fxQuote && typeof fxQuote.price === "number" && fxQuote.price > 0) {
+          nextFx = {
+            rate: Number(fxQuote.price.toFixed(2)),
+            status: (fxQuote.dataStatus as DataFeedStatus) || "DELAYED",
+            isLive: Boolean(fxQuote.isLive),
+            isStale: false,
+            source: "FX Reference Rate (USD/INR)",
+            updatedAt: new Date(fxQuote.marketTimeMs || nowMs).toLocaleTimeString("en-IN", { hour12: false }),
+            fetchedAtMs: nowMs,
+            marketTimeMs: fxQuote.marketTimeMs ?? null,
+          };
+          setFxInfo(nextFx);
+        }
+        setRawQuotes((prev) => ({ ...prev, ...data.quotes }));
+      }
+    };
+
+    const runHttpFallbackPoll = async () => {
+      if (cancelled) return;
+      try {
+        const res = await fetch(`/api/market?symbols=${encodeURIComponent(symbolsKey)}`, {
+          cache: "no-store",
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        if (data?.success) {
+          applyPayload(data, "HTTP_POLL");
+        }
+      } catch (err: any) {
+        if (!cancelled) {
+          setConnectionState("DISCONNECTED");
+          setLastError(err?.message || "Market API snapshot request failed.");
+          setFxInfo((prev) => ({
+            ...prev,
+            isLive: false,
+            isStale: true,
+            status: prev.rate !== null ? "STALE" : "UNAVAILABLE",
+            source: prev.rate !== null ? "Last FX Quote Stale (Feed Disconnected)" : "Live FX Unavailable",
+          }));
+        }
+      }
+    };
+
+    const connectStream = () => {
+      if (cancelled) return;
+      if (typeof EventSource === "undefined") {
+        runHttpFallbackPoll();
+        fallbackPollTimer = setInterval(runHttpFallbackPoll, 12_000);
+        return;
+      }
+
+      setConnectionState("CONNECTING");
+      eventSource = new EventSource(`/api/market/stream?symbols=${encodeURIComponent(symbolsKey)}`);
+
+      eventSource.addEventListener("snapshot", (evt) => {
+        try {
+          backoffMs = 2000;
+          const payload = JSON.parse((evt as MessageEvent).data);
+          applyPayload(payload, "SSE_SNAPSHOT");
+        } catch {}
+      });
+
+      eventSource.addEventListener("heartbeat", (evt) => {
+        try {
+          const payload = JSON.parse((evt as MessageEvent).data);
+          if (!cancelled) {
+            const hbMs = Date.now();
+            setNowTickMs(hbMs);
+            setLastHeartbeatAtMs(hbMs);
+            if (payload.feedHealth) setFeedHealth(payload.feedHealth);
+            if (payload.marketSessions) setMarketSessions(payload.marketSessions);
+          }
+        } catch {}
+      });
+
+      eventSource.onerror = () => {
+        if (cancelled) return;
+        eventSource?.close();
+        eventSource = null;
+        setReconnectAttempts((prev) => prev + 1);
+        setLastError("SSE snapshot channel interrupted; falling back to HTTP poll and retrying.");
+        runHttpFallbackPoll();
+        reconnectTimer = setTimeout(() => {
+          backoffMs = Math.min(30_000, backoffMs * 2);
+          connectStream();
+        }, backoffMs);
+      };
+    };
+
+    connectStream();
+
     return () => {
       cancelled = true;
-      clearInterval(id);
+      eventSource?.close();
+      if (fallbackPollTimer) clearTimeout(fallbackPollTimer);
+      if (reconnectTimer) clearTimeout(reconnectTimer);
     };
-  }, [watchlist]);
+  }, [symbolsKey]);
 
+  // Persist fresh genuine quotes outside React state updaters for instant next-visit hydration
+  useEffect(() => {
+    if (usingCachedQuotes || Object.keys(rawQuotes).length === 0) return;
+    try {
+      window.localStorage.setItem(
+        QUOTE_CACHE_STORAGE_KEY,
+        JSON.stringify({ savedAtMs: Date.now(), quotes: rawQuotes, fxInfo })
+      );
+    } catch {}
+  }, [rawQuotes, fxInfo, usingCachedQuotes]);
+
+  const prices = useMemo<SharedQuoteEntry[]>(() => {
+    return watchlist.map((w) => {
+      const q = rawQuotes[w.sym];
+      const region = q?.region || inferMarketRegion(w.sym, w.cat);
+      const sessionInfo = marketSessions[region as "IN" | "US" | "FX"] || getMarketSessionInfo(region);
+      const hasPrice = q && typeof q.price === "number" && Number.isFinite(q.price) && q.price > 0;
+      const fetchedAtMs = lastSyncAtMs;
+
+      let status: DataFeedStatus = "UNAVAILABLE";
+      if (hasPrice) {
+        if (usingCachedQuotes || connectionState === "CONNECTING") {
+          status = sessionInfo.isTradingOpen ? "STALE" : "LAST_TRADED";
+        } else if (!sessionInfo.isTradingOpen) {
+          status = "LAST_TRADED";
+        } else if (
+          connectionState === "DISCONNECTED" ||
+          (fetchedAtMs !== null && nowTickMs - fetchedAtMs > QUOTE_STALE_THRESHOLD_MS)
+        ) {
+          status = "STALE";
+        } else {
+          status = (q.dataStatus as DataFeedStatus) || "DELAYED";
+        }
+      }
+
+      return {
+        ...w,
+        price: hasPrice ? q.price : null,
+        previousClose: hasPrice ? q.previousClose : null,
+        change: hasPrice ? q.change : null,
+        pct: hasPrice ? q.pct : null,
+        high52: q?.high52 ?? w.high52,
+        low52: q?.low52 ?? w.low52,
+        instrument: q?.instrument || w.sym,
+        volume: q?.volume,
+        volumeNumber: q?.volumeNumber ?? null,
+        exchange: q?.exchange || (region === "IN" ? "NSE" : "US"),
+        currency: q?.currency || (region === "IN" ? "INR" : "USD"),
+        marketTimeMs: q?.marketTimeMs ?? null,
+        region,
+        marketSession: sessionInfo.session,
+        dataStatus: status,
+        provider: q?.provider || "Market Feed",
+        calculationMethod: q?.calculationMethod || "Change = LTP - PreviousClose; Pct = (Change / PreviousClose) * 100",
+        isRealQuote: Boolean(hasPrice),
+        fetchedAtMs: q?.fetchedAtMs ?? fetchedAtMs,
+      };
+    });
+  }, [watchlist, rawQuotes, marketSessions, lastSyncAtMs, nowTickMs, connectionState, usingCachedQuotes]);
+
+  const effectiveFxInfo = useMemo<FxRateInfo>(() => {
+    const fxSession = marketSessions.FX;
+    const isStale =
+      fxInfo.fetchedAtMs === null ||
+      (fxSession.isTradingOpen && nowTickMs - fxInfo.fetchedAtMs > FX_STALE_THRESHOLD_MS);
+    return {
+      ...fxInfo,
+      isStale: fxInfo.isStale || isStale,
+      status:
+        fxInfo.rate === null
+          ? "UNAVAILABLE"
+          : !fxSession.isTradingOpen
+          ? "LAST_TRADED"
+          : isStale
+          ? "STALE"
+          : fxInfo.status,
+    };
+  }, [fxInfo, marketSessions.FX, nowTickMs]);
+
+  return {
+    prices,
+    fxInfo: effectiveFxInfo,
+    feedHealth,
+    marketSessions,
+    connectionState,
+    lastSyncAtMs,
+    lastHeartbeatAtMs,
+    reconnectAttempts,
+    lastError,
+    provider: feedHealth.authenticated
+      ? feedHealth.provider === "angel_one"
+        ? "Angel One"
+        : "Upstox"
+      : "Exchange Feed",
+  };
+}
+
+export function useUsdInrRate(): FxRateInfo {
+  const { fxInfo } = useSharedMarketFeed([]);
+  return fxInfo;
+}
+
+export function useLivePrices(watchlist: any[]) {
+  const { prices } = useSharedMarketFeed(watchlist);
   return prices;
 }
 
 export function useLiveNews() {
-  const [news, setNews] = useState<NewsItem[]>(INITIAL_NEWS);
+  const [news, setNews] = useState<NewsItem[]>([]);
   useEffect(() => {
     let cancelled = false;
     async function loadNews() {
@@ -260,13 +675,13 @@ export function useLiveNews() {
         const res = await fetch("/api/market?news=true", { cache: "no-store" });
         if (!res.ok) return;
         const data = await res.json();
-        if (data?.success && Array.isArray(data.news) && data.news.length > 0 && !cancelled) {
+        if (data?.success && Array.isArray(data.news) && !cancelled) {
           setNews(data.news);
         }
       } catch {}
     }
     loadNews();
-    const id = setInterval(loadNews, 45000);
+    const id = setInterval(loadNews, 90_000);
     return () => {
       cancelled = true;
       clearInterval(id);
@@ -318,14 +733,41 @@ export function Tag({ children, color = C.accentLight }: { children: React.React
   );
 }
 
-export function MiniSparkline({ up }: { up: boolean }) {
-  const points = up ? "0,22 14,19 28,20 42,13 56,15 70,7 84,3" : "0,4 14,8 28,7 42,14 56,13 70,20 84,23";
+export function MiniSparkline({ up, points }: { up: boolean; points?: number[] }) {
   const color = up ? C.green : C.red;
+  if (Array.isArray(points) && points.length >= 2) {
+    const min = Math.min(...points);
+    const max = Math.max(...points);
+    const span = Math.max(0.01, max - min);
+    const poly = points
+      .map((val, idx) => {
+        const x = ((idx / (points.length - 1)) * 84).toFixed(1);
+        const y = (23 - ((val - min) / span) * 19).toFixed(1);
+        return `${x},${y}`;
+      })
+      .join(" ");
+    return (
+      <svg width="86" height="26" viewBox="0 0 86 26" style={{ display: "block" }}>
+        <polyline fill="none" stroke={color} strokeWidth="1.8" points={poly} strokeLinecap="round" strokeLinejoin="round" />
+        <line x1="0" y1="24" x2="86" y2="24" stroke="rgba(255,255,255,0.08)" strokeDasharray="2 2" />
+      </svg>
+    );
+  }
   return (
-    <svg width="86" height="26" viewBox="0 0 86 26" style={{ display: "block" }}>
-      <polyline fill="none" stroke={color} strokeWidth="1.8" points={points} strokeLinecap="round" strokeLinejoin="round" />
-      <line x1="0" y1="24" x2="86" y2="24" stroke="rgba(255,255,255,0.08)" strokeDasharray="2 2" />
-    </svg>
+    <div
+      style={{
+        width: 86,
+        height: 22,
+        display: "flex",
+        alignItems: "center",
+        fontSize: 9.5,
+        fontFamily: FONT_MONO,
+        color: up ? C.green : C.red,
+        opacity: 0.8,
+      }}
+    >
+      {up ? "▲" : "▼"} INTRADAY
+    </div>
   );
 }
 
@@ -333,6 +775,7 @@ export function GlobalSearch({ onSelect, isPro }: { onSelect: (sym: string, name
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<any[]>([]);
   const [searching, setSearching] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(-1);
 
   useEffect(() => {
     if (query.trim().length < 2) {
@@ -346,10 +789,12 @@ export function GlobalSearch({ onSelect, isPro }: { onSelect: (sym: string, name
         const data = await res.json();
         if (!ignore) {
           setResults(data.results || []);
+          setActiveIndex(-1);
         }
       } catch {
         if (!ignore) {
           setResults([]);
+          setActiveIndex(-1);
         }
       } finally {
         if (!ignore) {
@@ -363,6 +808,28 @@ export function GlobalSearch({ onSelect, isPro }: { onSelect: (sym: string, name
     };
   }, [query]);
 
+  function handleKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (query.trim().length < 2) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setActiveIndex((prev) => (results.length > 0 ? (prev + 1) % results.length : -1));
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setActiveIndex((prev) => (results.length > 0 ? (prev <= 0 ? results.length - 1 : prev - 1) : -1));
+    } else if (e.key === "Enter" && activeIndex >= 0 && results[activeIndex]) {
+      e.preventDefault();
+      const r = results[activeIndex];
+      onSelect(r.symbol, r.name, r.type || "EQUITY");
+      setQuery("");
+      setResults([]);
+      setActiveIndex(-1);
+    } else if (e.key === "Escape") {
+      setQuery("");
+      setResults([]);
+      setActiveIndex(-1);
+    }
+  }
+
   return (
     <div style={{ position: "relative", width: "100%" }}>
       <input
@@ -371,9 +838,12 @@ export function GlobalSearch({ onSelect, isPro }: { onSelect: (sym: string, name
           setQuery(e.target.value);
           if (e.target.value.trim().length < 2) {
             setResults([]);
+            setActiveIndex(-1);
           }
         }}
-        placeholder="Search India/US stock (e.g. RELIANCE, AAPL)..."
+        onKeyDown={handleKeyDown}
+        aria-label="Search equity or ETF symbol"
+        placeholder="Search symbol (RELIANCE, AAPL)"
         style={{
           width: "100%",
           background: isPro ? "#05070B" : "#07080C",
@@ -417,32 +887,328 @@ export function GlobalSearch({ onSelect, isPro }: { onSelect: (sym: string, name
             </div>
           )}
           {!searching &&
-            results.map((r) => (
+            results.map((r, idx) => (
               <div
                 key={r.symbol}
+                title={`${r.symbol} — ${r.name} (${r.exchange})`}
                 onClick={() => {
                   onSelect(r.symbol, r.name, r.type || "EQUITY");
                   setQuery("");
                   setResults([]);
+                  setActiveIndex(-1);
                 }}
                 style={{
                   padding: "9px 12px",
                   borderBottom: `1px solid ${isPro ? C.proBorder : C.border}`,
+                  background: idx === activeIndex ? "rgba(37, 99, 235, 0.18)" : "transparent",
                   cursor: "pointer",
                   display: "flex",
                   justifyContent: "space-between",
                   alignItems: "center",
+                  gap: 8,
                 }}
               >
-                <div>
-                  <div style={{ fontWeight: 700, fontSize: 12, color: C.white, fontFamily: FONT_MONO }}>{r.symbol}</div>
-                  <div style={{ fontSize: 10.5, color: C.textSub }}>{r.name}</div>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ fontWeight: 700, fontSize: 12, color: C.white, fontFamily: FONT_MONO, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.symbol}</div>
+                  <div style={{ fontSize: 10.5, color: C.textSub, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.name}</div>
                 </div>
-                <span style={{ fontSize: 9.5, color: C.textMuted, fontFamily: FONT_MONO }}>{r.exchange}</span>
+                <span style={{ fontSize: 9.5, color: C.textSub, fontFamily: FONT_MONO, flexShrink: 0 }}>{r.exchange}</span>
               </div>
             ))}
         </div>
       )}
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// PROVENANCE STRIP & BROKER CONNECTION READINESS DIAGNOSTICS
+// ─────────────────────────────────────────────────────────────────────────────
+export function DataProvenanceStrip({
+  provider,
+  exchange,
+  instrument,
+  currency,
+  marketTimeMs,
+  fetchedAtMs,
+  dataStatus,
+  calculationMethod,
+  compact = false,
+}: {
+  provider: string;
+  exchange: string;
+  instrument: string;
+  currency: string;
+  marketTimeMs: number | null;
+  fetchedAtMs: number | null;
+  dataStatus: DataFeedStatus;
+  calculationMethod: string;
+  compact?: boolean;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const fmtTs = (ms: number | null) =>
+    ms
+      ? new Date(ms).toLocaleString("en-IN", {
+          day: "2-digit",
+          month: "short",
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+          hour12: false,
+          timeZone: "Asia/Kolkata",
+        }) + " IST"
+      : "Unavailable";
+
+  const statusText = formatSourceStatusLabel(dataStatus, provider);
+  const statusColor =
+    dataStatus === "LIVE"
+      ? C.green
+      : dataStatus === "UNAVAILABLE" || dataStatus === "STALE"
+      ? C.red
+      : C.amber;
+
+  return (
+    <div
+      style={{
+        background: "#05070B",
+        border: `1px solid ${C.proBorder}`,
+        borderRadius: 4,
+        padding: compact ? "5px 8px" : "7px 10px",
+        fontFamily: FONT_MONO,
+        fontSize: compact ? 9 : 9.5,
+      }}
+    >
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <span style={{ color: statusColor, fontWeight: 700 }}>{statusText}</span>
+          <span style={{ color: C.proBorder }}>·</span>
+          <span style={{ color: C.white }}>{exchange}</span>
+          <span style={{ color: C.proBorder }}>·</span>
+          <span style={{ color: C.textSub }}>{instrument} ({currency})</span>
+          <span style={{ color: C.proBorder }}>·</span>
+          <span style={{ color: C.textMuted }}>{fmtTs(marketTimeMs)}</span>
+        </div>
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          style={{
+            background: "transparent",
+            border: "none",
+            color: C.proBlueLight,
+            fontSize: 9,
+            cursor: "pointer",
+            padding: 0,
+            fontFamily: FONT_MONO,
+          }}
+        >
+          {expanded ? "Hide Details" : "Provenance"}
+        </button>
+      </div>
+      {expanded && (
+        <div
+          style={{
+            marginTop: 6,
+            paddingTop: 6,
+            borderTop: `1px solid ${C.proBorder}`,
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))",
+            gap: 6,
+            color: C.textSub,
+          }}
+        >
+          <div>
+            <span style={{ color: C.textMuted }}>FETCHED: </span>
+            {fmtTs(fetchedAtMs)}
+          </div>
+          <div style={{ gridColumn: "1 / -1" }}>
+            <span style={{ color: C.textMuted }}>METHOD: </span>
+            {calculationMethod}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function BrokerDiagnosticsPanel({
+  feedHealth,
+  marketSessions,
+  connectionState,
+  lastSyncAtMs,
+  lastHeartbeatAtMs,
+  reconnectAttempts,
+  lastError,
+  subscribedCount,
+  onClose,
+}: {
+  feedHealth: BrokerFeedHealthClient;
+  marketSessions: { IN: MarketSessionInfo; US: MarketSessionInfo; FX: MarketSessionInfo };
+  connectionState: string;
+  lastSyncAtMs: number | null;
+  lastHeartbeatAtMs: number | null;
+  reconnectAttempts: number;
+  lastError: string | null;
+  subscribedCount: number;
+  onClose?: () => void;
+}) {
+  const fmtTs = (ms: number | null | undefined) =>
+    ms
+      ? new Date(ms).toLocaleTimeString("en-IN", {
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+          hour12: false,
+          timeZone: "Asia/Kolkata",
+        }) + " IST"
+      : "None";
+
+  const activeError = lastError || (!feedHealth.authenticated ? feedHealth.reason : "None");
+  const totalReconnects = (feedHealth.reconnectAttempts ?? 0) + reconnectAttempts;
+  const activeSubscriptions = subscribedCount || feedHealth.subscribedCount || 0;
+  const cred = feedHealth.credentials;
+
+  return (
+    <div
+      role="region"
+      aria-label="Broker and Market Data Connection Diagnostics"
+      style={{
+        background: "#070B12",
+        border: `1px solid ${C.proBorder}`,
+        borderRadius: 6,
+        padding: "12px 14px",
+        margin: "8px 0 10px",
+        fontFamily: FONT_MONO,
+        fontSize: 10.5,
+        color: C.text,
+      }}
+    >
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, paddingBottom: 8, marginBottom: 10, borderBottom: `1px solid ${C.proBorder}` }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <strong style={{ color: C.white, fontSize: 11.5 }}>BROKER CONNECTION &amp; MARKET FEED DIAGNOSTICS</strong>
+          <span
+            style={{
+              background: feedHealth.authenticated ? "rgba(16,185,129,0.14)" : "rgba(245,158,11,0.14)",
+              color: feedHealth.authenticated ? C.green : C.amber,
+              border: `1px solid ${feedHealth.authenticated ? C.green : C.amber}`,
+              padding: "2px 6px",
+              borderRadius: 3,
+              fontSize: 9.5,
+              fontWeight: 700,
+            }}
+          >
+            {feedHealth.authenticated ? `AUTHENTICATED (${feedHealth.provider.toUpperCase()})` : "AUTH REQUIRED"}
+          </span>
+        </div>
+        {onClose && (
+          <button
+            type="button"
+            onClick={onClose}
+            style={{
+              background: "#0C1320",
+              border: `1px solid ${C.proBorder}`,
+              color: C.textSub,
+              borderRadius: 4,
+              padding: "3px 8px",
+              fontSize: 10,
+              cursor: "pointer",
+              fontFamily: FONT_MONO,
+            }}
+          >
+            CLOSE DIAGNOSTICS
+          </button>
+        )}
+      </div>
+
+      {/* Independent Exchange Sessions Row */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: 8, marginBottom: 10 }}>
+        {[
+          { label: "INDIAN EQUITIES (NSE / BSE)", info: marketSessions.IN },
+          { label: "US EQUITIES (NYSE / NASDAQ)", info: marketSessions.US },
+          { label: "FX REFERENCE (USD/INR)", info: marketSessions.FX },
+        ].map((item) => {
+          const sCol =
+            item.info.session === "OPEN"
+              ? C.green
+              : item.info.session === "PRE-MARKET"
+              ? C.proBlueLight
+              : item.info.session === "HOLIDAY"
+              ? C.red
+              : C.amber;
+          return (
+            <div key={item.label} style={{ background: "#05070B", border: `1px solid ${C.proBorder}`, borderRadius: 4, padding: "7px 9px" }}>
+              <div style={{ color: C.textMuted, fontSize: 9 }}>{item.label}</div>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 3 }}>
+                <strong style={{ color: sCol }}>
+                  {item.info.session}
+                  {item.info.session === "CLOSED" && " · LAST TRADED"}
+                  {item.info.holidayName ? ` (${item.info.holidayName})` : ""}
+                </strong>
+                <span style={{ color: C.textSub, fontSize: 9.5 }}>{item.info.localTimeLabel}</span>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Broker Telemetry Grid */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(185px, 1fr))", gap: 8 }}>
+        <div style={{ background: "#05070B", border: `1px solid ${C.proBorder}`, borderRadius: 4, padding: "7px 9px" }}>
+          <div style={{ color: C.textMuted, fontSize: 9 }}>ACTIVE DATA SOURCE</div>
+          <div style={{ color: C.white, fontWeight: 700, marginTop: 2 }}>
+            {feedHealth.authenticated ? feedHealth.provider.toUpperCase() : "DELAYED MARKET SNAPSHOT"}
+          </div>
+        </div>
+        <div style={{ background: "#05070B", border: `1px solid ${C.proBorder}`, borderRadius: 4, padding: "7px 9px" }}>
+          <div style={{ color: C.textMuted, fontSize: 9 }}>CREDENTIAL CONFIG STATUS</div>
+          <div style={{ color: feedHealth.credentialStatus === "CONFIGURED" ? C.green : C.amber, fontWeight: 700, marginTop: 2 }}>
+            {feedHealth.credentialStatus || "MISSING"}
+            {cred
+              ? ` (A1 Key:${cred.angelOne.apiKeyConfigured ? "Y" : "N"} JWT:${cred.angelOne.sessionJwtActive ? "Y" : "N"} | UTX:${cred.upstox.accessTokenConfigured ? "Y" : "N"})`
+              : ""}
+          </div>
+        </div>
+        <div style={{ background: "#05070B", border: `1px solid ${C.proBorder}`, borderRadius: 4, padding: "7px 9px" }}>
+          <div style={{ color: C.textMuted, fontSize: 9 }}>AUTHENTICATION STATUS</div>
+          <div style={{ color: feedHealth.authenticated ? C.green : C.red, fontWeight: 700, marginTop: 2 }}>
+            {feedHealth.state}
+          </div>
+        </div>
+        <div style={{ background: "#05070B", border: `1px solid ${C.proBorder}`, borderRadius: 4, padding: "7px 9px" }}>
+          <div style={{ color: C.textMuted, fontSize: 9 }}>EXCHANGE WEBSOCKET STATUS</div>
+          <div style={{ color: feedHealth.wsConnected ? C.green : C.amber, fontWeight: 700, marginTop: 2 }}>
+            {feedHealth.wsConnected ? "CONNECTED" : feedHealth.wsStatusLabel || "UNAVAILABLE (AUTH REQUIRED)"}
+          </div>
+        </div>
+        <div style={{ background: "#05070B", border: `1px solid ${C.proBorder}`, borderRadius: 4, padding: "7px 9px" }}>
+          <div style={{ color: C.textMuted, fontSize: 9 }}>SUBSCRIPTION COUNT / TRANSPORT</div>
+          <div style={{ color: C.white, fontWeight: 600, marginTop: 2 }}>
+            {activeSubscriptions} Instruments · {connectionState}
+          </div>
+        </div>
+        <div style={{ background: "#05070B", border: `1px solid ${C.proBorder}`, borderRadius: 4, padding: "7px 9px" }}>
+          <div style={{ color: C.textMuted, fontSize: 9 }}>LAST BROKER WS TICK</div>
+          <div style={{ color: feedHealth.lastTickAt ? C.green : C.textMuted, marginTop: 2 }}>
+            {fmtTs(feedHealth.lastTickAt)}
+          </div>
+        </div>
+        <div style={{ background: "#05070B", border: `1px solid ${C.proBorder}`, borderRadius: 4, padding: "7px 9px" }}>
+          <div style={{ color: C.textMuted, fontSize: 9 }}>LAST HEARTBEAT / SYNC</div>
+          <div style={{ color: C.textSub, marginTop: 2 }}>
+            {fmtTs(lastHeartbeatAtMs || feedHealth.lastHeartbeatAt || lastSyncAtMs)}
+          </div>
+        </div>
+        <div style={{ background: "#05070B", border: `1px solid ${C.proBorder}`, borderRadius: 4, padding: "7px 9px" }}>
+          <div style={{ color: C.textMuted, fontSize: 9 }}>RECONNECTION ATTEMPTS</div>
+          <div style={{ color: totalReconnects > 0 ? C.amber : C.white, marginTop: 2 }}>
+            {totalReconnects}
+          </div>
+        </div>
+      </div>
+
+      <div style={{ marginTop: 8, padding: "6px 9px", background: "#05070B", border: `1px solid ${C.proBorder}`, borderRadius: 4, color: C.textSub }}>
+        <strong style={{ color: C.textMuted }}>CONNECTION NOTES / ERRORS: </strong>
+        <span>{activeError} (No secrets or tokens exposed)</span>
+      </div>
     </div>
   );
 }
@@ -672,15 +1438,28 @@ export function InteractiveStockChart({
   onExecuteOrder,
 }: {
   symbol: string;
-  currentPrice: number;
+  currentPrice: number | null;
   range: string;
   isPro?: boolean;
   height?: number;
   onExecuteOrder?: (order: ExecuteOrderPayload) => void;
 }) {
   const [points, setPoints] = useState<OHLCPoint[]>([]);
+  const [prevCloseRef, setPrevCloseRef] = useState<number | null>(null);
+  const [chartStatus, setChartStatus] = useState<DataFeedStatus | "LOADING">("LOADING");
+  const [chartSource, setChartSource] = useState<string>("Exchange Feed");
+  const [chartMeta, setChartMeta] = useState<{
+    exchange: string;
+    instrument: string;
+    currency: string;
+    marketTimeMs: number | null;
+    fetchedAtMs: number | null;
+  }>({ exchange: "NSE", instrument: symbol, currency: "INR", marketTimeMs: null, fetchedAtMs: null });
+  const [chartError, setChartError] = useState<string | null>(null);
+  const [retryToken, setRetryToken] = useState<number>(0);
   const [chartType, setChartType] = useState<ChartType>("candles");
   const [userRange, setUserRange] = useState<string | null>(null);
+  const [intervalChoice, setIntervalChoice] = useState<string>("auto");
   const [prevPropRange, setPrevPropRange] = useState(range);
   if (prevPropRange !== range) {
     setPrevPropRange(range);
@@ -729,58 +1508,80 @@ export function InteractiveStockChart({
 
   useEffect(() => {
     let cancelled = false;
-    async function loadChart() {
+    async function loadChart(isBackground = false) {
+      if (!isBackground) {
+        setChartStatus("LOADING");
+        setChartError(null);
+      }
       try {
-        const res = await fetch(`/api/market?symbol=${encodeURIComponent(symbol)}&range=${encodeURIComponent(activeRange)}`);
+        const intervalQs =
+          intervalChoice !== "auto" && (activeRange === "1d" || activeRange === "5d")
+            ? `&interval=${encodeURIComponent(intervalChoice)}`
+            : "";
+        const res = await fetch(
+          `/api/market?symbol=${encodeURIComponent(symbol)}&range=${encodeURIComponent(activeRange)}${intervalQs}`,
+          { cache: "no-store" }
+        );
         if (res.ok) {
           const data = await res.json();
           if (data?.success && Array.isArray(data.points) && data.points.length > 0 && !cancelled) {
-            const hasVol = data.points.some((pt: any) => typeof pt.volume === "number" && pt.volume > 0);
-            const sanitized = hasVol
-              ? data.points
-              : data.points.map((pt: any, idx: number) => ({
-                  ...pt,
-                  volume: Math.floor(18000 + Math.sin(idx * 0.45) * 6000 + Math.abs(pt.close - pt.open) * 450 + 2000),
-                }));
-            setPoints(sanitized);
+            setPoints(data.points);
+            setPrevCloseRef(typeof data.previousClose === "number" && data.previousClose > 0 ? data.previousClose : null);
+            setChartStatus((data.dataStatus as DataFeedStatus) || "DELAYED");
+            setChartSource(String(data.source || "Exchange Feed"));
+            setChartMeta({
+              exchange: String(data.exchange || "NSE"),
+              instrument: String(data.instrument || symbol),
+              currency: String(data.currency || "INR"),
+              marketTimeMs: typeof data.marketTimeMs === "number" ? data.marketTimeMs : null,
+              fetchedAtMs: typeof data.fetchedAtMs === "number" ? data.fetchedAtMs : Date.now(),
+            });
+            setChartError(null);
+            return;
+          }
+          if (!cancelled && !isBackground) {
+            setPoints([]);
+            setChartStatus("UNAVAILABLE");
+            setChartError(data?.error || `Historical data unavailable for ${symbol}`);
             return;
           }
         }
       } catch {}
-      if (!cancelled) {
-        const count = isFullscreen ? 52 : 36;
-        const syn: OHLCPoint[] = [];
-        let p = (currentPrice || 1000) * 0.985;
-        for (let i = 0; i < count; i++) {
-          const delta = (Math.random() - 0.48) * ((currentPrice || 1000) * 0.006);
-          const open = +p.toFixed(2);
-          const close = +(open + delta).toFixed(2);
-          const high = +(Math.max(open, close) + Math.random() * ((currentPrice || 1000) * 0.003)).toFixed(2);
-          const low = +(Math.min(open, close) - Math.random() * ((currentPrice || 1000) * 0.003)).toFixed(2);
-          p = close;
-          syn.push({
-            time: `${9 + Math.floor(i / 6)}:${String((i % 6) * 10).padStart(2, "0")}`,
-            open,
-            high,
-            low,
-            close,
-            volume: Math.floor(Math.random() * 25000 + 5000),
-          });
-        }
-        if (syn.length > 0 && currentPrice) syn[syn.length - 1].close = currentPrice;
-        setPoints(syn);
+      if (!cancelled && !isBackground) {
+        setPoints([]);
+        setChartStatus("UNAVAILABLE");
+        setChartError(`Unable to load historical OHLCV data for ${symbol}.`);
       }
     }
-    loadChart();
+    loadChart(false);
+    const id = activeRange === "1d" || activeRange === "5d" ? setInterval(() => loadChart(true), 30_000) : null;
     return () => {
       cancelled = true;
+      if (id) clearInterval(id);
     };
-  }, [symbol, activeRange, currentPrice, isFullscreen]);
+  }, [symbol, activeRange, intervalChoice, retryToken]);
+
+  // Synchronize incoming real quote updates to the latest candle without fabricating new bars
+  const syncedPoints = useMemo(() => {
+    if (!points.length || !currentPrice || !Number.isFinite(currentPrice) || currentPrice <= 0) {
+      return points;
+    }
+    const last = points[points.length - 1];
+    if (Math.abs(last.close - currentPrice) < 0.001) return points;
+    const updated = [...points];
+    updated[updated.length - 1] = {
+      ...last,
+      close: +currentPrice.toFixed(2),
+      high: +Math.max(last.high, currentPrice).toFixed(2),
+      low: +Math.min(last.low, currentPrice).toFixed(2),
+    };
+    return updated;
+  }, [points, currentPrice]);
 
   const effectivePoints = useMemo(() => {
-    if (chartType === "heikin-ashi") return calcHeikinAshi(points);
-    return points;
-  }, [points, chartType]);
+    if (chartType === "heikin-ashi") return calcHeikinAshi(syncedPoints);
+    return syncedPoints;
+  }, [syncedPoints, chartType]);
 
   const closes = useMemo(() => effectivePoints.map((p) => p.close), [effectivePoints]);
 
@@ -921,8 +1722,10 @@ export function InteractiveStockChart({
               { l: "1D", r: "1d" },
               { l: "5D", r: "5d" },
               { l: "1M", r: "1mo" },
+              { l: "3M", r: "3mo" },
               { l: "6M", r: "6mo" },
               { l: "1Y", r: "1y" },
+              { l: "5Y", r: "5y" },
             ].map((tf) => (
               <button
                 key={tf.r}
@@ -932,7 +1735,7 @@ export function InteractiveStockChart({
                   color: activeRange === tf.r ? C.white : C.textSub,
                   border: "none",
                   borderRadius: 3,
-                  padding: "3px 8px",
+                  padding: "3px 7px",
                   fontSize: 10,
                   fontWeight: activeRange === tf.r ? 700 : 500,
                   cursor: "pointer",
@@ -943,6 +1746,35 @@ export function InteractiveStockChart({
               </button>
             ))}
           </div>
+
+          {(activeRange === "1d" || activeRange === "5d") && (
+            <div style={{ display: "flex", gap: 2, background: "#06080D", border: `1px solid ${C.border}`, borderRadius: 4, padding: 2 }}>
+              {[
+                { l: "1m", v: "1m" },
+                { l: "5m", v: "5m" },
+                { l: "15m", v: "15m" },
+                { l: "1h", v: "60m" },
+              ].map((iv) => (
+                <button
+                  key={iv.v}
+                  onClick={() => setIntervalChoice(intervalChoice === iv.v ? "auto" : iv.v)}
+                  style={{
+                    background: intervalChoice === iv.v ? "#1E3A8A" : "transparent",
+                    color: intervalChoice === iv.v ? C.white : C.textMuted,
+                    border: "none",
+                    borderRadius: 3,
+                    padding: "3px 6px",
+                    fontSize: 9.5,
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    fontFamily: FONT_MONO,
+                  }}
+                >
+                  {iv.l}
+                </button>
+              ))}
+            </div>
+          )}
 
           {/* Chart Type Buttons */}
           <div style={{ display: "flex", gap: 2, background: "#06080D", border: `1px solid ${C.border}`, borderRadius: 4, padding: 2 }}>
@@ -1133,7 +1965,13 @@ export function InteractiveStockChart({
           <span>H: <strong style={{ color: C.textSub }}>{activePoint?.high?.toFixed(2) || "--"}</strong></span>
           <span>L: <strong style={{ color: C.textSub }}>{activePoint?.low?.toFixed(2) || "--"}</strong></span>
           <span>C: <strong style={{ color: (activePoint?.close ?? 0) >= (activePoint?.open ?? 0) ? C.green : C.red }}>{activePoint?.close?.toFixed(2) || "--"}</strong></span>
-          {showVolume && <span>VOL: <strong style={{ color: C.textSub }}>{(activePoint?.volume || 0).toLocaleString()}</strong></span>}
+          {showVolume && <span>VOL: <strong style={{ color: C.textSub }}>{activePoint?.volume && activePoint.volume > 0 ? activePoint.volume.toLocaleString("en-IN") : "N/A"}</strong></span>}
+          <span style={{ color: chartStatus === "UNAVAILABLE" ? C.red : chartStatus === "LAST_TRADED" ? C.amber : C.proBlueLight }}>
+            {chartStatus === "LOADING" ? "LOADING HISTORY..." : formatSourceStatusLabel(chartStatus, chartSource)}
+          </span>
+          <span style={{ color: C.textMuted }}>
+            {chartMeta.exchange} · {chartMeta.currency}
+          </span>
           {showEMA20 && curEma20 !== null && <span style={{ color: "#38bdf8" }}>EMA20: <strong>{curEma20}</strong></span>}
           {showEMA50 && curEma50 !== null && <span style={{ color: "#fbbf24" }}>EMA50: <strong>{curEma50}</strong></span>}
           {showEMA200 && curEma200 !== null && <span style={{ color: "#a855f7" }}>EMA200: <strong>{curEma200}</strong></span>}
@@ -1161,6 +1999,45 @@ export function InteractiveStockChart({
           overflow: "hidden",
         }}
       >
+        {chartStatus === "UNAVAILABLE" || (chartStatus !== "LOADING" && effectivePoints.length === 0) ? (
+          <div
+            style={{
+              height: "100%",
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 8,
+              padding: 16,
+              fontFamily: FONT_MONO,
+              textAlign: "center",
+            }}
+          >
+            <span style={{ fontSize: 11, fontWeight: 700, color: C.red }}>
+              HISTORICAL CHART DATA UNAVAILABLE
+            </span>
+            <span style={{ fontSize: 10.5, color: C.textSub }}>
+              {chartError || `No historical OHLCV bars returned for ${symbol} (${activeRange}).`}
+            </span>
+            <button
+              type="button"
+              onClick={() => setRetryToken((t) => t + 1)}
+              style={{
+                background: "#17232D",
+                border: `1px solid ${C.proBorder}`,
+                color: C.white,
+                borderRadius: 4,
+                padding: "5px 12px",
+                fontSize: 10,
+                fontWeight: 700,
+                cursor: "pointer",
+                fontFamily: FONT_MONO,
+              }}
+            >
+              RETRY HISTORICAL FETCH
+            </button>
+          </div>
+        ) : (
         <svg
           ref={svgRef}
           width="100%"
@@ -1204,6 +2081,16 @@ export function InteractiveStockChart({
               <path d={makePathD(bb.upper, svgWidth, yScale)} fill="none" stroke="#60a5fa" strokeWidth="1" strokeDasharray="2 2" opacity={0.7} />
               <path d={makePathD(bb.middle, svgWidth, yScale)} fill="none" stroke="#93c5fd" strokeWidth="1" opacity={0.6} />
               <path d={makePathD(bb.lower, svgWidth, yScale)} fill="none" stroke="#60a5fa" strokeWidth="1" strokeDasharray="2 2" opacity={0.7} />
+            </>
+          )}
+
+          {/* Actual Previous Close Reference Line */}
+          {prevCloseRef !== null && prevCloseRef >= stats.min && prevCloseRef <= stats.max && (
+            <>
+              <line x1="0" y1={yScale(prevCloseRef)} x2={svgWidth} y2={yScale(prevCloseRef)} stroke="#64748B" strokeWidth="1" strokeDasharray="4 4" />
+              <text x="10" y={yScale(prevCloseRef) - 4} fill="#94A3B8" fontSize="8.5" fontFamily={FONT_MONO}>
+                PREV CLOSE: {prevCloseRef.toFixed(2)}
+              </text>
             </>
           )}
 
@@ -1437,6 +2324,7 @@ export function InteractiveStockChart({
             </>
           )}
         </svg>
+        )}
       </div>
     </div>
   );

@@ -35,7 +35,7 @@ export async function GET(req: Request) {
       )
       .map((item: any) => ({
         symbol: item.symbol,
-        name: item.shortname || item.longname || item.symbol,
+        name: item.longname || item.shortname || item.symbol,
         exchange: item.exchDisp,
         type: item.typeDisp,
       }));
